@@ -1497,7 +1497,7 @@ QQ 交流群：**7827982393**
 
 ### 相关项目
 
-- **[ruoyi-panel](https://github.com/ruoyicpp/ruoyi-panel)** — 服务器运维管理面板（Rust + C++ + Go + Python + Vue3），同属八股文资产
+- **[ruoyi-panel](https://github.com/ruoyicpp/ruoyi-panel)** — Linux 服务器运维管理面板（ruoyicpp）：单二进制 C++/Drogon 后端 + Vue3/Element Plus 前端 + Go 节点 Agent，SQLite/SQLCipher 存储零外部依赖；覆盖网站 vhost/反代/WAF/SSL、应用版本化部署与回滚、数据库/Docker 管理、Web 终端、监控告警、登录风控与审计；Rust 加速库可选加持
 
 ---
 

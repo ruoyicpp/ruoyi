@@ -1438,7 +1438,7 @@ Contact: **ruoyicpp@outlook.com**
 
 ### Related Projects
 
-- **[ruoyi-panel](https://github.com/ruoyicpp/ruoyi-panel)** — Server operations panel (Rust + C++ + Go + Python + Vue3), part of the same project family
+- **[ruoyi-panel](https://github.com/ruoyicpp/ruoyi-panel)** — Linux server operations panel (ruoyicpp): single-binary C++/Drogon backend + Vue3/Element Plus frontend + Go node agent, SQLite/SQLCipher storage with zero external dependencies; covers vhost/reverse-proxy/WAF/SSL, versioned app deploy & rollback, database/Docker management, web terminal, monitoring & alerting, login risk control & audit; optional Rust acceleration libraries
 
 ---
 
