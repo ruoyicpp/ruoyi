@@ -1492,8 +1492,6 @@ Issues and Pull Requests are welcome!
 
 ## Community
 
-QQ Group: **782798239**
-
 Contact: **ruoyicpp@outlook.com** (bug reports / business inquiries / plugin development)
 
 Official Website: <http://www.gzbgw.com>
