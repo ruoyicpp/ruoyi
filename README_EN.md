@@ -71,6 +71,8 @@ RuoYi-Cpp is a high-performance C++ version of the [RuoYi-Vue](https://gitee.com
 - ✅ **Observability** - Prometheus metrics, X-Request-ID tracing, JSON structured logs
 - ✅ **WAF Firewall** - Built-in SQLi / XSS / path-traversal / command-injection regex rule engine, IP allow/deny lists (CIDR), optional nftables kernel-level banning on Linux
 - ✅ **Dynamic Library Modules** - Code generation module independently compiled, hot-update without restart
+- ✅ **Plugin Sandbox** - Isolated subprocess plugins (seccomp/Landlock/cgroup), signed package distribution, PostgreSQL RLS row-level data isolation, async lifecycle management (Linux)
+- ✅ **Rust Watchdog** - Universal multi-backend supervisor (Go/Java/C#/C++), HTTP probing + systemd sd_notify, exponential crash backoff
 - ✅ **Cluster Deployment** - Multi-Worker process support, auto-generates Nginx upstream.conf
 
 ---
@@ -87,6 +89,7 @@ RuoYi-Cpp is a high-performance C++ version of the [RuoYi-Vue](https://gitee.com
 - **IoT & Device Management** — device management / Modbus read-write / batch polling
 - **Operations & Observability** — `/actuator/health`, `/actuator/metrics` (Prometheus), `/actuator/db`, `/actuator/reload` (config hot-reload)
 - **WAF Firewall** — rule engine (built-in SQLi / XSS / path-traversal / command-injection + custom regex), IP allow/deny lists (CIDR), URI / UA lists, ban management (`/monitor/waf/**`), NDJSON block logs, nftables kernel-level banning (Linux only)
+- **Plugin Sandbox** — isolated subprocess plugin runtime: signed package distribution (HMAC-SHA256), seccomp/Landlock/cgroup v2 isolation, lifecycle API (`/api/plugin-sandbox/**`), plugin route proxying (`/api/plugin/{id}/**`), database proxy + PostgreSQL RLS row-level isolation (Linux only)
 
 ---
 
@@ -467,9 +470,12 @@ ruoyi-cpp/
 │   │   ├── CMakeLists.txt           # Dynamic library build config
 │   │   ├── CodeGenerator.h/cc       # Code generation engine
 │   │   ├── DynamicCompiler.h/cc     # Dynamic compiler (CMake + MinGW/GCC)
-│   │   ├── PluginManager.h/cc       # Plugin management (load/unload/invoke)
+│   │   ├── PluginManager.h/cc       # Legacy plugin manager (dynamic library load/unload)
 │   │   └── controllers/
 │   │       └── CodeGenCtrl.h/cc     # Code generation static methods (exported by DLL)
+│   ├── pluginsandbox/               # Plugin sandbox host integration (catalog/orchestration/lifecycle API)
+│   │   ├── PluginSandboxSetup.cc    #   Config loading, route registration, install/start orchestration
+│   │   └── RuoyiCtl.cc              #   ruoyi_ctl control channel
 │   ├── common/
 │   │   ├── AjaxResult.h             # Unified JSON response body
 │   │   ├── DatabaseInit.cc          # Auto table creation + initial data + migration
@@ -515,6 +521,18 @@ ruoyi-cpp/
 │           ├── ServerCtrl.h         # Server monitor
 │           ├── DruidCtrl.h          # DB connection pool monitor
 │           └── ...                  # Operation log / login log / online users
+├── plugin-sandbox/                  # Plugin sandbox runtime (Linux-only, static lib linked into main)
+│   ├── abi/                         #   Plugin ABI / SDK headers
+│   ├── supervisor/                  #   catalog / install_gate / sandbox_manager / db_proxy
+│   ├── isolation/                   #   seccomp / landlock / cgroup
+│   ├── database/                    #   provisioner / database_service / install_coordinator
+│   ├── scripts/                     #   pack_plugin.py / export-packages.sh / sign_package.py
+│   ├── plugins/                     #   Built-in sample plugins (hello / dbtest)
+│   └── docs: *.md                   #   BACKEND_API / HOST_INTEGRATION / PLUGIN_DEVELOPER_GUIDE
+├── watchdog-rs/                     # Rust universal watchdog (systemd + HTTP probe)
+│   ├── src/main.rs                  #   Monitor loop / sd_notify / HTTP probe / backoff
+│   └── install-service.sh           #   Generic systemd installer (any backend)
+├── watchdog/                        # Legacy C++ watchdog (kept for reference, no longer built)
 └── ui/                              # Frontend source (Vue 2 + Element UI)
 ```
 
@@ -1108,6 +1126,170 @@ hey -n 10000 -c 100 http://localhost:18080/system/user/list
 
 ---
 
+## Plugin Sandbox
+
+RuoYi-Cpp ships an isolated plugin sandbox: third-party plugins run as **independent child processes** under triple isolation — **seccomp / Landlock / cgroup v2** — and all database access goes through the host `db_proxy` with mandatory **PostgreSQL RLS** row-level isolation.
+
+> Source lives in `plugin-sandbox/` (sandbox runtime) + `src/pluginsandbox/` (host integration). Linux-only; automatically skipped on Windows.
+
+### Package Format
+
+Plugins are deployed as **signed packages**; the directory name must equal `manifest.id`:
+
+```
+plugins_root/
+└── {id}/
+    ├── {id}.so          # plugin binary (ABI v1)
+    ├── manifest.json    # manifest (incl. package_integrity.sha256)
+    ├── manifest.sig     # HMAC-SHA256(manifest raw bytes, sandbox_secret)
+    └── schema.json      # optional, only when database.required=true
+```
+
+**Key manifest.json fields**:
+
+| Field | Description |
+|---|---|
+| `id` / `version` / `abi_version` | Plugin identity & ABI version (currently `"1"`) |
+| `database.required` | `false` = database-free plugin (skips DB binding); `true` requires `type` |
+| `database.type` | `postgresql` / `mysql` / `mongodb` / `sqlite` |
+| `resources.table_count` | Declared table count, must match schema.json (≤8) |
+| `routes[]` | HTTP routes: method/path/auth(`public`/`permission`)/perm/qps |
+| `package_integrity.files` | sha256 of every file in the package (auto-generated) |
+
+### Packaging & Signing
+
+```bash
+# One-shot export (dist-packages manifests + .so -> signed dirs)
+bash plugin-sandbox/scripts/export-packages.sh [sandbox_secret]
+
+# Re-sign an existing package dir
+python3 plugin-sandbox/scripts/pack_plugin.py <package_dir> <sandbox_secret>
+```
+
+`sandbox_secret` must match `pluginSandbox.sandbox_secret` in `config.json`. **Any package change requires re-signing**, otherwise the catalog marks it `Invalid`.
+
+### Configuration (config.json → pluginSandbox)
+
+```json
+{
+  "pluginSandbox": {
+    "enabled": true,
+    "sandbox_secret": "<64-char hex>",
+    "plugins_root": "/www/wwwroot/ruoyi-plugins",
+    "data_root": "/tmp/ruoyi-sandbox/data",
+    "log_dir": "/tmp/ruoyi-sandbox/logs",
+    "resume_running": true,
+    "database": {
+      "enabled": true,
+      "config_file": "/etc/ruoyi/plugin-database.json"
+    }
+  }
+}
+```
+
+**Hard constraints (startup is refused on violation)**:
+
+- `plugins_root` must **not** overlap `document_root` / `frontend.dist_path` / `uploads` (ancestor or descendant) — plugin artifacts must never be reachable via HTTP static hosting. To place packages next to the binary, put them **outside** the working directory (e.g. `/www/wwwroot/ruoyi-plugins`)
+- `data_root` must be pre-created and traversable by the sandbox (`chmod 755`); `install-state/` and `db-state/` require `0700` + process owner
+- `plugin-database.json` must be `0600` with no symlinked path components
+
+### Database Access (plugin-database.json)
+
+```json
+{
+  "version": 1, "enabled": true,
+  "state_dir": "/tmp/ruoyi-sandbox/db-state",
+  "sources": {
+    "plugin_pg": {
+      "type": "postgresql", "host": "127.0.0.1", "port": 5432,
+      "database": "ruoyi_plugin_{id}", "user": "plugin_{id}",
+      "password_env": "PLUGIN_RUNTIME_PASSWORD",
+      "admin_user": "postgres",
+      "admin_password_env": "PLUGIN_INSTALLER_PASSWORD",
+      "tls": { "required": false }
+    }
+  },
+  "defaults": { "postgresql": "plugin_pg" },
+  "plugins": {
+    "dbtest": { "source": "plugin_pg",
+                "operations": ["query","execute","begin","commit","rollback"] }
+  }
+}
+```
+
+- `{id}` expands per plugin: database `ruoyi_plugin_{id}`, role `plugin_{id}`
+- **PostgreSQL requires admin pre-provisioning** (the provisioner creates schema/tables/RLS only — not roles or databases):
+
+```sql
+CREATE ROLE plugin_{id} LOGIN PASSWORD '<PLUGIN_RUNTIME_PASSWORD>';
+CREATE DATABASE ruoyi_plugin_{id} OWNER postgres;  -- owner must NOT be the runtime role
+```
+
+- schema.json auto-adds a `plugin_id` column + `FORCE RLS` (policy on `current_setting('app.plugin_id')`), scoped to the `plugin_{id}` schema
+- Runtime passwords are injected via env vars: `PLUGIN_RUNTIME_PASSWORD` / `PLUGIN_INSTALLER_PASSWORD`
+
+### Lifecycle API (async, 202 + operation_id)
+
+| Endpoint | Description |
+|---|---|
+| `POST /api/plugin-sandbox/scan` | Rescan plugins_root |
+| `GET /api/plugin-sandbox/plugins` | Catalog list (state/valid/error) |
+| `POST /api/plugin-sandbox/{id}/install` | Register install (runs DB provisioner), does not start |
+| `POST /api/plugin-sandbox/{id}/start` | Start (Staged → Running, spawns sandbox child) |
+| `POST /api/plugin-sandbox/{id}/stop` `/drain` `/reload` `/uninstall` `/update` `/reinstall` | Lifecycle operations |
+| `GET /api/plugin-sandbox/operations/{operation_id}` | Poll async operation result |
+| `GET /api/plugin-sandbox/installations/{id}` | Persistent install journal |
+| `GET /api/plugin-sandbox/database/status/{id}` | Plugin database provisioning status |
+
+Lifecycle POSTs return `202 {operation_id, status_url}` — **202 only means accepted**; concurrent ops on the same plugin return 409. A `needs_review` journal requires admin review then same-package retry (a different digest fails with `unfinished_digest_conflict`; delete `install-state/{id}.json` to reset).
+
+Plugin HTTP routes are proxied by the host to the sandbox child under `/api/plugin/{id}/...`; `route_perms` can bind permission points.
+
+---
+
+## Production Deployment: Rust Watchdog + systemd
+
+`watchdog-rs/` is a universal process supervisor (**backend-agnostic** — works for Go/Java/C#/C++), replacing the legacy C++ watchdog (`watchdog/watchdog.cc` kept for reference only).
+
+**Capabilities**: spawn/exit detection, HTTP probing (method/status/body matching configurable), process-name verification against PID reuse, exponential crash backoff, full systemd `sd_notify` (`READY`/`WATCHDOG`/`STOPPING`/`STATUS`), log rotation, multi-instance.
+
+### Build
+
+```bash
+cd watchdog-rs && cargo build --release
+# artifact: target/release/ruoyi-watchdog
+```
+
+### Generic install (any backend)
+
+```bash
+sudo SERVICE=order-service WORKDIR=/opt/order \
+     EXE=/opt/order/order-service \
+     ARGS="-config prod.yaml" \
+     PROBE_URL=http://127.0.0.1:8080/healthz \
+     GRACE_SECONDS=15 \
+     ./watchdog-rs/install-service.sh
+```
+
+Generates `/etc/systemd/system/<SERVICE>.service` + `/etc/<SERVICE>-watchdog.env` (0600) + `/var/log/<SERVICE>-watchdog/`. Env vars: `EXE`/`ARGS`/`WORKDIR`/`PROBE_URL`/`PROBE_METHOD`/`PROBE_STATUS`/`PROBE_EXPECT`/`PROBE_INTERVAL`/`GRACE_SECONDS`/`RESTART_DELAY`, etc.
+
+**Backend notes**: Java → `EXE=/usr/bin/java ARGS="-jar app.jar"` + `GRACE_SECONDS=120`; framework-dependent C# → `ARGS="/path/app.dll"`; no HTTP endpoint → rely on process-exit detection only.
+
+### ruoyi-cpp deployment
+
+```bash
+cd watchdog-rs && sudo ./install-systemd.sh
+# or use the bundle: build-Linux/ruoyi-deploy.tar.gz contains deploy.sh one-shot script
+```
+
+Production-proven notes:
+
+- Bundle shared libs outside system paths and set `LD_LIBRARY_PATH` in the env file (`ruoyi-libs.tar.gz` → `/opt/ruoyi/lib`)
+- `plugins_root` must live outside `document_root` (see hard constraints above)
+- Plugin database support needs `/etc/ruoyi/plugin-database.json` + two password env vars + pre-created PG role/database
+
+---
+
 ## Version Upgrade Guide
 
 ### Upgrading from v1.2.x to v1.3.3
@@ -1225,6 +1407,11 @@ Issues and Pull Requests are welcome!
 - **Graceful background thread shutdown**: `HotConfig` and `LicenseWatcher` threads made joinable — `stop()` actually waits, destructor joins as a safety net against `std::terminate`; `LicenseWatcher` poll sleep refined to 1s granularity for sub-second shutdown
 - **Default config auto-generation**: missing `config.json` is generated from the embedded `DefaultConfig.h` template (SQLite mode) before license validation
 - **WAF firewall** (`src/waf/`): `WafEngine` regex rule engine (built-in SQLi / XSS / path-traversal / command-injection rules, custom rules via config.json), `CidrMatcher` IP allow/deny lists, `NftBan` Linux nftables kernel-level banning (drops at SYN stage; auto-fallback to app-layer ban without privileges), `WafCtrl` provides `/monitor/waf/**` admin APIs (stats / block logs / bans / rules / CIDR / URI / UA lists)
+- **Plugin sandbox** (`plugin-sandbox/` + `src/pluginsandbox/`, Linux-only): third-party plugins run as isolated child processes under seccomp + Landlock + cgroup v2; HMAC-signed packages (`{id}.so` + `manifest.json` + `manifest.sig` + optional `schema.json`); catalog scan validation, async lifecycle (install/update/reinstall/start/stop/drain/reload/uninstall with 202 + operation_id polling); persistent install journal with `needs_review` state; plugin routes proxied via host at `/api/plugin/{id}/...` with permission-point binding
+- **Plugin database proxy** (`plugin-sandbox/database/`): provisioner for PG/MySQL/Mongo/SQLite driven by `plugin-database.json` policy file (0600, no-symlink checks); PG enforces per-plugin `plugin_{id}` database + `plugin_{id}` schema + `FORCE RLS` (`app.plugin_id` policy) row-level isolation; `plugin_{id}`/`ruoyi_plugin_{id}` name templating; optional TLS
+- **Rust watchdog** (`watchdog-rs/`): universal multi-backend process supervisor (Go/Java/C#/C++), HTTP probing (method/status/body matching), process-name verification against PID reuse, exponential crash backoff, full systemd `sd_notify`; `install-service.sh` generates parameterized unit + env (0600), `install-systemd.sh` is the ruoyi-cpp entry point
+- **Startup entry modularization**: `src/main.cc` split into `src/main/main/` with 8 phase modules (`EarlyInit`/`ConfigInit`/`HttpSetup`/`RoutesSetup`/`CertRoutes`/`StartupAdvice`/`RuntimeSetup`/`DbConnStr`) sharing `AppContext`; legacy `src/main.cc` kept but excluded from build
+- **Security baseline hardening**: `PluginArtifactGuard` (plugin artifact roots must not overlap document_root/frontend/uploads), `0700` owner checks for install-state/db-state, plugin-database.json permission/symlink validation, legacy `plugins[]` autostart disabled (plugins_root + explicit start required)
 
 ### v1.3.2
 
