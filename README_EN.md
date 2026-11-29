@@ -1494,10 +1494,6 @@ Issues and Pull Requests are welcome!
 
 Contact: **ruoyicpp@outlook.com** (bug reports / business inquiries / plugin development)
 
-Official Website: <http://www.gzbgw.com>
-
-Question Bank Platform: <http://question.gzbgw.com>
-
 ---
 
 ## License
