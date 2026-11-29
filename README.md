@@ -1552,7 +1552,9 @@ cp ruoyi-cpp.v1.2.x ./ruoyi-cpp
 
 ## 交流群
 
-QQ 交流群：**782798239**
+QQ 交流群：**7827982393**
+
+联系邮箱：**ruoyicpp@outlook.com**（问题反馈 / 商务合作 / 插件开发咨询）
 
 广州市八股文科技官网：<http://www.gzbgw.com>
 
