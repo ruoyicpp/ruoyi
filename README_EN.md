@@ -37,6 +37,20 @@ Based on [Drogon](https://github.com/drogonframework/drogon) + PostgreSQL, 100% 
 
 ---
 
+## 📚 Documentation
+
+Full index: **[docs/README.md](docs/README.md)**. Key entries:
+
+- **[Plugin Sandbox](#plugin-sandbox)** — full section in this README
+- **[Plugin Developer Guide](plugin-sandbox/sdk/PLUGIN_DEVELOPER_GUIDE.md)** — SDK / package format / signing
+- **[Backend API Contract](plugin-sandbox/BACKEND_API.md)** — `/api/plugin-sandbox/**` endpoints
+- **[Rust Watchdog](watchdog-rs/README.md)** — systemd deployment / multi-backend
+- **[Guides](docs/guides/)** — build / deploy / database / IM / security review
+- **[Topics](docs/)** — architecture / observability / security modules / OA / microservices
+- **[Archive](docs/archive/)** — per-version dev & test records (reference only)
+
+---
+
 ## Overview
 
 RuoYi-Cpp is a high-performance C++ version of the [RuoYi-Vue](https://gitee.com/y_project/RuoYi-Vue) management framework. The backend is built on the Drogon asynchronous HTTP framework with PostgreSQL as the primary database, maintaining full API compatibility with the original RuoYi-Vue frontend.
@@ -1413,86 +1427,14 @@ Issues and Pull Requests are welcome!
 - **Startup entry modularization**: `src/main.cc` split into `src/main/main/` with 8 phase modules (`EarlyInit`/`ConfigInit`/`HttpSetup`/`RoutesSetup`/`CertRoutes`/`StartupAdvice`/`RuntimeSetup`/`DbConnStr`) sharing `AppContext`; legacy `src/main.cc` kept but excluded from build
 - **Security baseline hardening**: `PluginArtifactGuard` (plugin artifact roots must not overlap document_root/frontend/uploads), `0700` owner checks for install-state/db-state, plugin-database.json permission/symlink validation, legacy `plugins[]` autostart disabled (plugins_root + explicit start required)
 
-### v1.3.2
+> Released-version changelogs are archived: [v1.3.2](docs/archive/v1.3.2.en.md) · [v1.3.0](docs/archive/v1.3.0.en.md) · [v1.2.1](docs/archive/v1.2.1.en.md) · [v1.2.0](docs/archive/v1.2.0.en.md) · [v1.1.0](docs/archive/v1.1.0.en.md) · [v1.0.0](docs/archive/v1.0.0.en.md)
 
-- **Comprehensive Documentation** - Added quick start, API reference, deployment best practices, performance optimization, troubleshooting, developer guide, and more
-- **Technology Stack Updates** - C++ standard upgraded to C++20, updated all dependency library versions
-- **System Requirements Clarified** - Detailed runtime environment, build environment, and optional dependency version requirements
-- **Complete API Documentation** - Added API docs for tools, AI, IoT modules, total 50+ endpoints
-- **Detailed Deployment Guide** - Added Docker, Kubernetes deployment examples, production deployment checklist
-- **Performance Benchmarks** - Provided performance data for 5 scenarios (QPS, latency, memory usage)
-- **Version Upgrade Guide** - Complete upgrade steps and rollback procedures
-- **Security Best Practices** - Password security, request signatures, data masking, XSS protection guidelines
-- **Developer Guide** - Complete examples for adding APIs, database tables, scheduled tasks
-- **Database Architecture** - Detailed table structure design and connection management code examples
-
-### v1.3.0
-
-- **Code generation module as dynamic library**: `src/codegen/` compiled as standalone DLL/SO (`plugins/codegen_plugin.dll`); main program requires no recompilation for code generation updates; supports runtime load/unload; `CodeGenCtrl` refactored to pure C++ static methods accepting/returning JSON strings
-- **Dynamic compiler integration**: `DynamicCompiler` supports Windows MinGW + Linux GCC, auto-invokes CMake to compile generated code; custom compiler path via `CODEGEN_COMPILER_PATH` environment variable
-- **Plugin management system**: `PluginManager` supports load/unload/list/invoke multiple plugins; each plugin is independent DLL; supports hot-update
-- **Domain / HTTPS access**: new `_listeners_https_example` in `config.json` covering local / public HTTP / public HTTPS listener modes; manual certificates (`.crt` + `.key`) from cloud providers (Tencent Cloud, etc.) mounted directly in listeners, zero extra dependencies
-- **InnerLink menu URL auto-replacement** (`menu.api_base_url`): on startup, automatically replaces all `localhost` URLs in InnerLink menus with the configured public domain — no manual menu editing needed
-- **ACME certificate notes**: full comments in `acme` config block clarifying that port 80 must use `https=false` (HTTP-01 challenge), while 443/custom ports enable HTTPS
-- **Deployment guide** (`build-nginx/部署说明.md`): covers local / public HTTP / HTTPS modes, SSL certificate format selection, frontend build & deploy, common ports
-- **Fix disk volume label garbled text + heap crash** (`ServerCtrl.h`): `GetVolumeInformationA` → `GetVolumeInformationW` + `WideCharToMultiByte(CP_UTF8)`, fixing GBK mojibake on Chinese Windows and eliminating jsoncpp heap corruption on non-UTF8 bytes
-- **WebSocket auto-reconnect** (`App.vue`): exponential backoff (2s → 4s → ... → 30s max), auto-resubscribe after disconnect
-- **Swagger API docs expansion**: added OpenAPI tags and paths for IoT devices, AI/ONNX inference, SM2/SM3/SM4 crypto, OAuth2, code generation, dashboard modules
-- **IoT device startup loading** (`main.cc`): calls `IotCtrl::loadFromDb()` on startup to restore device list from database
-- **New unit tests**: `test_token_cache` (set/get/remove/update/size), `test_rate_limiter` (normal/block/whitelist/disable), integrated into `RUOYI_BUILD_HEAVY_TESTS`
-- **DashboardCtrl fix**: `char today[16]` → `char today[32]`, eliminating Linux glibc fortify buffer overflow warning
-
-### v1.2.1
-- **Restart service management page**: `GET /monitor/restart` — pure backend-rendered HTML page; admin can check online user count before confirming restart; token auto-read from same-origin iframe `sessionStorage`
-- **Fix HTTP_HIDE production 404 bug**: removed `HTTP_HIDE` macro from `SysRestartCtrl` that caused restart endpoints to return 404 in Release builds
-- **Notification center** (f15): DingTalk / Feishu / WeCom Webhook (HMAC-SHA256 signed) + in-app messages
-- **API Key management** (f16): `/system/apikey/**` CRUD, 48-char random key, `X-API-Key` header or `?apiKey=` query param auth
-- **Audit enhancement** (f17): `sys_oper_log` gains `before_data`/`after_data` fields; `diffJson()` records only changed fields
-- **SQLite dual-layer encryption**: page-level (sqlite3mc) + file-level (RYENC1 AES-256-GCM) fallback; see `docs/SQLITE_ENCRYPTION.md`
-- **SQLite cipher CLI tool**: encrypt / decrypt / rekey / check / selftest subcommands
-- **Unread notice badge API**: `sys_notice_read` table + `GET /system/notice/unreadCount`
-- **Graceful shutdown**: `POST /actuator/shutdown` (loopback only)
-- **Unit tests + CI**: `test_sqlite_file_cipher` 10 cases / 57 assertions; GitHub Actions 3-platform CI
-
-### v1.2.0
-- **OAuth2 third-party login**: GitHub / Google / WeCom / DingTalk / Feishu / QQ; CSRF-state protection; auto-register on first login; bind/unbind for existing accounts (`sys_user_oauth` table)
-- **TOTP two-factor auth**: Google/Microsoft Authenticator, RFC 6238, pure OpenSSL
-- **LDAP/AD authentication**: enterprise SSO with `fallback_local` support
-- **Tiered file storage**: local default, switch to MinIO/S3 via `config.json` (AWS SigV4)
-- **Config hot-reload**: `HotConfig` 5s polling, or `POST /actuator/reload`
-- **Prometheus metrics**: `/actuator/metrics` (QPS/latency/DB), Grafana-compatible
-- **Data masking utilities**: phone, ID card, bank card, email, name
-- **X-Request-ID tracing**: auto-generated UUID v4 on every request
-- **System log viewer**: frontend iframe embed, supports `.log`/`.jsonl`, live refresh
-- **DB pool monitor**: `/actuator/db` shows PG/SQLite status, pending sync queue
-- **Zero-downtime TOTP migration**: `ALTER TABLE IF NOT EXISTS`
-
-### v1.1.0
-- **Built-in frontend hosting**: `/prod-api` prefix auto-stripped, SPA history fallback, no Nginx needed
-- **System log file viewer backend**: `GET /monitor/logfile/page`, iframe-embedded in frontend
-- **JSON structured logging**: `JsonLogger` converts trantor output to NDJSON (`.jsonl`)
-- **SQLite compatibility fix**: `DEFAULT NOW()` → `DEFAULT CURRENT_TIMESTAMP`
-
-### v1.0.0
-- Full implementation of all RuoYi-Vue system management and monitoring APIs
-- PostgreSQL + SQLite auto-fallback dual-write, auto-sync back on PG recovery
-- PBKDF2-SHA256 password hashing, JWT auto-renewal, token blacklist
-- HashiCorp Vault secret management (auto start/unseal/injection)
-- Email sender management (OpenSSL Implicit-TLS SMTP, multi-sender rotation)
-- Forgot password / registration email verification
-- WebSocket real-time notifications (one-time ticket authentication)
-- IP rate limiting, bot UA blocking, XSS/SQL injection filtering, CORS
-- Request signature verification, device binding, license management
-- GPU VRAM cache (optional CUDA), Cron scheduler (second-level, DB-persisted)
-- Cluster mode (primary/replica, auto-generates Nginx upstream.conf)
-- Crash capture (SEH/VEH + Minidump, Windows)
-- Role permission changes take effect in real time — no re-login required
 
 ---
 
 ## Community
 
-Contact: **ruoyicpp@outlook.com** (bug reports / business inquiries / plugin development)
+Contact: **ruoyicpp@outlook.com**
 
 ---
 

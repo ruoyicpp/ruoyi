@@ -37,6 +37,20 @@
 
 ---
 
+## 📚 文档导航
+
+完整文档索引见 **[docs/README.md](docs/README.md)**，主要入口：
+
+- **[插件沙箱系统](#插件沙箱系统plugin-sandbox)** — 本 README 内的完整章节
+- **[插件开发者指南](plugin-sandbox/sdk/PLUGIN_DEVELOPER_GUIDE.md)** — SDK / 包格式 / 签名
+- **[后端 API 契约](plugin-sandbox/BACKEND_API.md)** — `/api/plugin-sandbox/**` 接口定义
+- **[Rust 看门狗](watchdog-rs/README.md)** — systemd 部署 / 多后端接入
+- **[操作指南](docs/guides/)** — 编译 / 部署 / 数据库 / IM / 安全审查
+- **[专题文档](docs/)** — 架构 / 可观测性 / 安全模块 / OA / 微服务
+- **[历史归档](docs/archive/)** — 各版本开发测试记录（仅供追溯）
+
+---
+
 ## 项目简介
 
 RuoYi-Cpp 是 [若依（RuoYi-Vue）](https://gitee.com/y_project/RuoYi-Vue) 管理框架的 C++ 高性能版本，后端基于 Drogon 异步 HTTP 框架，数据库使用 PostgreSQL，与原版 RuoYi-Vue 前端保持完全 API 兼容。
@@ -1466,87 +1480,8 @@ cp ruoyi-cpp.v1.2.x ./ruoyi-cpp
 - **启动入口模块化**：`src/main.cc` 拆分为 `src/main/main/` 8 个阶段模块（EarlyInit/ConfigInit/HttpSetup/RoutesSetup/CertRoutes/StartupAdvice/RuntimeSetup/DbConnStr），共享 `AppContext`；旧 `src/main.cc` 留档不编译
 - **安全基线收紧**：`PluginArtifactGuard`（插件产物目录不得与 document_root/frontend/uploads 重叠）、install-state/db-state `0700` 属主校验、plugin-database.json 权限与软链校验、`legacy plugins[] autostart` 禁用（改走 plugins_root + 显式 start）
 
-### v1.3.2
+> 各版本更新日志已归档：[v1.3.2](docs/archive/v1.3.2.md) · [v1.3.0](docs/archive/v1.3.0.md) · [v1.2.1](docs/archive/v1.2.1.md) · [v1.2.0](docs/archive/v1.2.0.md) · [v1.1.0](docs/archive/v1.1.0.md) · [v1.0.0](docs/archive/v1.0.0.md)
 
-- **文档全面完善** - 添加快速体验、API 快速参考、部署最佳实践、性能优化、故障排查、开发者指南等完整文档
-- **技术栈版本更新** - C++ 标准升级到 C++20，更新所有依赖库版本信息
-- **系统要求明确** - 详细说明运行环境、编译环境、可选依赖的版本要求
-- **API 文档完整** - 新增工具、AI、IoT 模块的 API 文档，共 50+ 个端点
-- **部署指南详细** - 添加 Docker、Kubernetes 部署示例，生产环境部署清单
-- **性能基准测试** - 提供 5 个场景的性能数据（QPS、延迟、内存占用）
-- **版本升级指南** - 完整的升级步骤和回滚方案
-- **安全最佳实践** - 密码安全、请求签名、数据脱敏、XSS 防护等安全指南
-- **开发者指南** - 添加新 API、数据库表、定时任务的完整示例
-- **数据库架构** - 详细的表结构设计和连接管理代码示例
-
-### v1.3.0
-
-- **代码生成模块动态库化**：`src/codegen/` 编译为独立 DLL/SO（`plugins/codegen_plugin.dll`），主程序无需重新编译即可更新代码生成功能；支持运行时动态加载/卸载；`CodeGenCtrl` 改为纯 C++ 静态方法，接收/返回 JSON 字符串
-- **动态编译器集成**：`DynamicCompiler` 支持 Windows MinGW + Linux GCC，自动调用 CMake 编译生成的代码，支持自定义编译器路径（环境变量 `CODEGEN_COMPILER_PATH`）
-- **插件管理系统**：`PluginManager` 支持加载/卸载/列表/调用多个插件，每个插件独立 DLL，支持热更新
-- **域名 / HTTPS 访问支持**：`config.json` 新增 `_listeners_https_example` 示例配置，说明本地/公网 HTTP/HTTPS 三种监听模式；腾讯云等云服务商手动证书（`.crt`+`.key`）直接挂载到 listeners，零额外依赖
-- **InnerLink 菜单 URL 自动替换**（`menu.api_base_url`）：部署到公网后程序启动时自动将数据库中所有 InnerLink 菜单的 `localhost` 地址批量替换为配置的公网域名，无需手动逐一修改菜单
-- **ACME 自动证书说明**：新增 `acme` 配置块完整注释，明确 80 端口必须 `https=false`（HTTP-01 验证），443/自定义端口开 HTTPS，防误配崩溃
-- **部署说明文档**（`build-nginx/部署说明.md`）：完整覆盖本地/公网 HTTP/HTTPS 三种模式、SSL 证书格式选择、前端打包部署、常用端口说明
-- **修复磁盘卷标乱码 + 堆崩溃**（`ServerCtrl.h`）：`GetVolumeInformationW` + `WideCharToMultiByte` 宽字节正确转换，替换原 `GetVolumeInformationA` 窄字节调用，消除非 ASCII 卷标下的堆损坏
-- **WebSocket 断线自动重连**（`App.vue`）：指数退避重连策略（最大 30s），连接断开后自动恢复订阅
-- **Swagger 接口文档补全**：新增 IoT 设备、AI/ONNX 推理、国密（SM2/SM3/SM4）、OAuth2、代码生成、仪表盘等模块的 OpenAPI 标签和路径描述
-- **IoT 设备启动加载**（`main.cc`）：启动时调用 `IotCtrl::loadFromDb()` 从数据库恢复设备列表，支持持久化
-- **新增单元测试**：`test_token_cache`（set/get/remove/update/size）、`test_rate_limiter`（正常请求/超限封禁/白名单/禁用），集成到 `RUOYI_BUILD_HEAVY_TESTS`
-- **DashboardCtrl 修复**：`char today[16]` → `char today[32]`，消除 Linux glibc fortify 缓冲区警告
-
-### v1.2.1
-- **重启服务管理页**：`GET /monitor/restart` 纯后端渲染 HTML 页面，管理员可查询在线人数后二次确认重启后端进程；token 从同源 iframe 的 `sessionStorage` 自动读取，无需 Vue 组件
-- **修复 HTTP_HIDE 生产 404 Bug**：`SysRestartCtrl` 原 `HTTP_HIDE` 宏在 Release 构建下将重启接口全部返回 404，已移除
-- **消息通知中心**（f15）：钉钉 / 飞书 / 企业微信 Webhook（HMAC-SHA256 签名）+ 站内消息，`/system/notify/channel/**` + `/system/message/**`
-- **API Key 管理**（f16）：`/system/apikey/**` CRUD，48 位随机 Key，`X-API-Key` 请求头或 `?apiKey=` 查询参数鉴权
-- **操作审计增强**（f17）：`sys_oper_log` 新增 `before_data`/`after_data` 字段，`diffJson()` 只记录变更字段，`LOG_AUDIT` / `LOG_AUDIT_TIMED` 宏
-- **SQLite 双层加密**：
-  - **页级加密**（[sqlite3mc](https://github.com/utelle/SQLite3MultipleCiphers) 集成）：磁盘文件每页 AES 加密，无明文窗口；通过 `scripts/download_sqlite3mc.ps1` 拉取 12 MB amalgamation 后启用，CMake 自动检测
-  - **文件级加密**（RYENC1 自研封装）作为兜底：AES-256-GCM + HMAC-SHA256 + Magic+Version+KDF_iter 头，仅依赖 OpenSSL；启动解密 `.enc → .db`、关闭加密回写并删明文
-  - 共用 `sqlite.encrypt_key` 极简配置或 `security.sqlite.encryption.*`（5 种密钥来源：config/env/hwid/vault/hwid+vault）
-  - 详见 [`docs/SQLITE_ENCRYPTION.md`](docs/SQLITE_ENCRYPTION.md)
-- **SQLite 加密 CLI 工具** `sqlite_cipher_tool`：encrypt / decrypt / rekey / check / selftest 子命令；用 `VACUUM INTO + sqlite3_rekey` 两段式跨 codec 拷贝（规避 sqlite3mc 默认 cipher 与 backup API 的不兼容）
-- **顶栏未读通知徽标 API**：新增 `sys_notice_read(user_id, notice_id, read_at)` 表 + `GET /system/notice/unreadCount` 返回 `{count}` + `listTop` 增加 `isRead` 字段
-- **优雅停机端点** `POST /actuator/shutdown`（仅 loopback 可触发）：200 响应后异步 `drogon::app().quit()`，避免 Windows console 信号难题，用于自动化测试 / 运维脚本
-- **可观测性 + 单元测试上 CI**：`tests/test_sqlite_file_cipher.cc` 10 用例 / 57 断言（含 HMAC 篡改/降级检测）；GitHub Actions 三平台跑测试 + 新 `sqlite3mc-fetch` job 验证下载脚本可用性（包含 SHA256 校验 + 独立 gcc 编译）
-
-### v1.2.0
-- **OAuth2 第三方登录**：GitHub / Google / 企业微信 / 钉钉 / 飞书 / QQ，state CSRF 防护，首次自动建号，已有账号可绑定/解绑（`sys_user_oauth` 表）
-- **TOTP 两步验证**：Google/Microsoft Authenticator，RFC 6238 纯 OpenSSL 实现
-- **LDAP/AD 认证**：企业内网统一登录，支持 `fallback_local`
-- **文件存储分层**：本地磁盘默认，`config.json` 切换 MinIO/S3（AWS SigV4 签名）
-- **配置热重载**：`HotConfig` 5s 轮询文件变化自动生效，或调 `POST /actuator/reload`
-- **Prometheus 指标**：`/actuator/metrics`（QPS/延迟/DB 状态），兼容 Grafana
-- **数据脱敏工具**：手机、身份证、银行卡、邮箱、姓名自动脱敏
-- **X-Request-ID 链路追踪**：全请求自动生成/传递
-- **系统日志查看器**：前端 iframe 内嵌，支持查看 `.log`/`.jsonl`，实时刷新
-- **DB 连接池监控**：`/actuator/db` 展示 PG/SQLite 状态、待同步队列
-- **热升级 TOTP 字段**：`ALTER TABLE IF NOT EXISTS` 无损迁移
-
-### v1.1.0
-- **Drogon 内置前端托管**：`/prod-api` 前缀自动剥离，SPA history 模式回退，无需 Nginx
-- **系统日志查看器后端页面**：`GET /monitor/logfile/page`，通过 iframe 嵌入前端
-- **JSON 结构化日志**：`JsonLogger` 将 trantor 文本日志转为 NDJSON（`.jsonl`）
-- **SQLite 默认兼容**：`DEFAULT NOW()` → `CURRENT_TIMESTAMP`
-
-### v1.0.0
-- 完整实现 RuoYi-Vue 所有系统管理、系统监控 API
-- PostgreSQL + SQLite 自动降级双写，PG 恢复后自动同步回写
-- PBKDF2-SHA256 密码哈希、JWT 自动续期、Token 黑名单
-- HashiCorp Vault 密钥管理（自动启动/解封/注入）
-- 邮件发件箱管理（OpenSSL Implicit-TLS SMTP，多发件人轮转）
-- 忘记密码 / 注册邮箱验证码
-- WebSocket 实时通知（一次性 ticket 鉴权）
-- IP 限流、Bot UA 拦截、XSS/SQL 注入过滤、CORS 配置
-- 请求签名验证（`SignUtils`）
-- 设备绑定（硬件指纹 + Vault 密钥）
-- 许可证管理（文件签名 + 功能开关）
-- GPU VRAM 缓存（可选 CUDA）
-- Cron 定时任务调度引擎（秒级，DB 持久化）
-- 集群模式（主/从角色，自动生成 Nginx upstream.conf）
-- 崩溃捕获（SEH/VEH + Minidump，Windows）
-- 角色权限修改实时生效，无需重新登录
 
 ---
 
