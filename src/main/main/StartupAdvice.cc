@@ -16,6 +16,9 @@
  */
 
 #include "AppBootstrap.h"
+#ifdef RUOYI_PLUGIN_SANDBOX
+#include "pluginsandbox/PluginSandboxSetup.h"
+#endif
 
 namespace boot {
 
@@ -144,6 +147,10 @@ void registerStartupAdvice(AppContext& ctx) {
 
         LOG_INFO << "正在初始化数据库表...";
         DatabaseInit::run();
+#ifdef RUOYI_PLUGIN_SANDBOX
+        // Register plugin permissions only after the database/schema is ready.
+        pluginsandbox::registerPerms();
+#endif
 
         // ── 启动时清菜单缓存：DatabaseInit 可能新增/修改了 sys_menu，
         // ── 而 /getRouters 有 30min MemCache（含 Redis），不清的话新菜单不显示

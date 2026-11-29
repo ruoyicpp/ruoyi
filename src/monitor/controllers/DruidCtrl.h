@@ -138,7 +138,7 @@ public:
                     ok = (bool)TokenCache::instance().get(userKey);
                 } catch (...) {}
             }
-            if (!ok) {
+            if (!ok && SecurityUtils::allowLocalhostAuth()) {
                 const auto& peer = req->getPeerAddr().toIp();
                 ok = (peer == "127.0.0.1" || peer == "::1" || peer == "0.0.0.0");
             }

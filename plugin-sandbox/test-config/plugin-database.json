@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "enabled": true,
+  "state_dir": "/tmp/ruoyi-sandbox/db-state",
+  "sources": {
+    "plugin_pg": {
+      "type": "postgresql",
+      "host": "111.170.49.200",
+      "port": 5432,
+      "database": "ruoyi_plugin_{id}",
+      "user": "plugin_{id}",
+      "password_env": "PLUGIN_RUNTIME_PASSWORD",
+      "admin_user": "postgres",
+      "admin_password_env": "PLUGIN_INSTALLER_PASSWORD",
+      "tls": { "required": false }
+    }
+  },
+  "defaults": { "postgresql": "plugin_pg" },
+  "plugins": {
+    "hello": { "operations": ["query", "execute", "begin", "commit", "rollback"] }
+  }
+}

@@ -285,6 +285,7 @@
 #include "system/controllers/SysDictCtrl.h"     ///< 字典数据
 #include "system/controllers/SysPostCtrl.h"     ///< 岗位管理
 #include "system/controllers/SysNoticeCtrl.h"   ///< 通知公告
+#include "system/controllers/SysTenantCtrl.h"   ///< 租户管理（多租户）
 #include "system/controllers/OaCtrl.h"          ///< 轻量 OA
 #include "system/controllers/ApiKeyCtrl.h"      ///< API 密钥管理
 
@@ -512,6 +513,7 @@
 #include "tool/controllers/WebsiteInfoCtrl.h"    ///< 网站信息
 #include "tool/controllers/VideoCtrl.h"          ///< 视频处理
 #include "tool/controllers/SwaggerCtrl.h"        ///< Swagger 文档
+#include "common/ApiDocCtrl.h"                   ///< API 文档（/api-docs OpenAPI JSON + Swagger UI）
 
 /// @}
 

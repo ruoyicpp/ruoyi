@@ -95,6 +95,25 @@ public:
     }
 
     /**
+     * @brief 是否允许 localhost 免令牌直访
+     *
+     * 对应 config.json 的 security.allow_localhost_auth，启动时由 ConfigInit
+     * 从实际加载的配置文件注入，默认 false（生产环境必须保持关闭，
+     * 否则本机/反向代理来源可绕过 JWT 鉴权）。
+     */
+    static bool allowLocalhostAuth() { return allowLocalhostAuthFlag(); }
+
+    /// 由 ConfigInit 在启动时注入 security.allow_localhost_auth 的值
+    static void setAllowLocalhostAuth(bool v) { allowLocalhostAuthFlag() = v; }
+
+private:
+    static bool& allowLocalhostAuthFlag() {
+        static bool v = false;
+        return v;
+    }
+public:
+
+    /**
      * @brief 加密密码
      * 
      * 根据配置选择加密算法：

@@ -20,6 +20,7 @@
  */
 
 #pragma once
+#include "PluginArtifactGuard.h"
 #include <string>
 #include <vector>
 #include <functional>
@@ -84,6 +85,26 @@ public:
                 result["msg"]  = "config.json parse error: " + errs;
                 return result;
             }
+        }
+
+        // Validate before loadConfigFile can change the live static root.
+        try {
+            if (PluginArtifactGuard::overlaps(root.get("document_root", ".").asString()) ||
+                (root["frontend"].get("enabled", false).asBool() &&
+                 PluginArtifactGuard::overlaps(root["frontend"].get("dist_path", "./web").asString()))) {
+                result["code"] = 409;
+                result["msg"] = "static root overlaps protected plugin artifacts";
+                return result;
+            }
+            if (root["pluginSandbox"].isMember("plugins_root")) {
+                const auto proposed = PluginArtifactGuard::canonical(root["pluginSandbox"]["plugins_root"].asString());
+                std::lock_guard<std::mutex> lock(PluginArtifactGuard::mutex);
+                if (!PluginArtifactGuard::protectedRoot.empty() && proposed != PluginArtifactGuard::protectedRoot) {
+                    result["code"] = 409; result["msg"] = "plugins_root changes require restart"; return result;
+                }
+            }
+        } catch (...) {
+            result["code"] = 409; result["msg"] = "cannot validate plugin/static path boundary"; return result;
         }
 
         // 刷新 drogon 内部配置（getCustomConfig 读者自动生效）

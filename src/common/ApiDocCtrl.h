@@ -55,6 +55,7 @@
 #pragma once
 #include <drogon/HttpController.h>
 #include "ApiDoc.h"
+#include "OpenApiSpec.h"
 
 class ApiDocCtrl : public drogon::HttpController<ApiDocCtrl> {
 public:
@@ -68,7 +69,7 @@ public:
                         std::function<void(const drogon::HttpResponsePtr &)> &&cb) {
         auto resp = drogon::HttpResponse::newHttpResponse();
         resp->setContentTypeCode(drogon::CT_APPLICATION_JSON);
-        resp->setBody(ApiDoc::ApiDocGenerator::instance().generateOpenApiJson());
+        resp->setBody(OpenApiSpec::buildJson());  // spec 统一维护在 OpenApiSpec.h
         cb(resp);
     }
 

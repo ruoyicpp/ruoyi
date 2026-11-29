@@ -71,6 +71,8 @@ RuoYi-Cpp 是 [若依（RuoYi-Vue）](https://gitee.com/y_project/RuoYi-Vue) 管
 - ✅ **可观测性** - Prometheus 指标、X-Request-ID 链路追踪、JSON 结构化日志
 - ✅ **WAF 防火墙** - 内置 SQL 注入 / XSS / 路径穿越 / 命令注入正则规则引擎，IP 黑白名单（CIDR），Linux 下可联动 nftables 内核层封禁
 - ✅ **动态库模块** - 代码生成模块独立编译，支持热更新无需重启主程序
+|- ✅ **插件沙箱** - 隔离子进程插件（seccomp/Landlock/cgroup），签名包分发，PG RLS 行级数据隔离，异步生命周期管理（Linux）
+|- ✅ **Rust 看门狗** - 通用多后端守护（Go/Java/C#/C++），HTTP 探活 + systemd sd_notify，崩溃指数退避
 - ✅ **集群部署** - 支持多 Worker 进程，自动生成 Nginx upstream.conf
 
 ---
@@ -87,6 +89,7 @@ RuoYi-Cpp 是 [若依（RuoYi-Vue）](https://gitee.com/y_project/RuoYi-Vue) 管
 - **IoT 与设备管理** — 设备管理 / Modbus 读写 / 批量轮询
 - **运维与可观测性** — `/actuator/health`、`/actuator/metrics`（Prometheus）、`/actuator/db`、`/actuator/reload`（配置热重载）
 - **WAF 防火墙** — 规则引擎（内置 SQLi / XSS / 路径穿越 / 命令注入 + 自定义正则）、IP 黑白名单（CIDR）、URI / UA 名单、封禁管理（`/monitor/waf/**`）、NDJSON 拦截日志、nftables 内核层封禁（仅 Linux）
+- **插件沙箱** — 隔离子进程插件运行时：签名包分发（HMAC-SHA256）、seccomp/Landlock/cgroup v2 隔离、生命周期 API（`/api/plugin-sandbox/**`）、插件路由反代（`/api/plugin/{id}/**`）、数据库代理 + PG RLS 行级隔离（仅 Linux）
 
 ---
 
@@ -510,10 +513,14 @@ ruoyi-cpp/
 │   │   ├── CMakeLists.txt           # 动态库编译配置
 │   │   ├── CodeGenerator.h/cc       # 代码生成引擎
 │   │   ├── DynamicCompiler.h/cc     # 动态编译器（CMake + MinGW/GCC）
-│   │   ├── PluginManager.h/cc       # 插件管理（加载/卸载/调用）
+│   │   ├── PluginManager.h/cc       # 旧插件管理（加载/卸载/调用，动态库）
 │   │   └── controllers/
 │   │       └── CodeGenCtrl.h/cc     # 代码生成静态方法（被动态库导出）
+│   ├── pluginsandbox/               # 插件沙箱宿主接入（catalog/编排/lifecycle API）
+│   │   ├── PluginSandboxSetup.cc    #   配置加载、路由注册、install/start 编排
+│   │   └── RuoyiCtl.cc              #   ruoyi_ctl 控制通道
 │   ├── common/
+│   │   ├── PluginArtifactGuard.h    # 插件产物目录与 HTTP 根目录重叠防护
 │   │   ├── AjaxResult.h             # 统一 JSON 响应体
 │   │   ├── DatabaseInit.cc          # 自动建表 + 初始数据 + Schema 迁移
 │   │   ├── JwtUtils.h               # JWT 生成/解析
@@ -567,6 +574,18 @@ ruoyi-cpp/
 │           ├── DruidCtrl.h          # 数据库连接池监控
 │           ├── SysRestartCtrl.h     # 重启后端服务（内置 HTML 管理页，admin 鉴权）
 │           └── ...                  # 操作日志/登录日志/在线用户
+├── plugin-sandbox/                  # 插件沙箱运行时（Linux-only，静态库链入主程序）
+│   ├── abi/                         #   插件 ABI / SDK 头文件
+│   ├── supervisor/                  #   catalog / install_gate / sandbox_manager / db_proxy
+│   ├── isolation/                   #   seccomp / landlock / cgroup
+│   ├── database/                    #   provisioner / database_service / install_coordinator
+│   ├── scripts/                     #   pack_plugin.py / export-packages.sh / sign_package.py
+│   ├── plugins/                     #   内置示例插件（hello / dbtest）
+│   └── docs: *.md                   #   BACKEND_API / HOST_INTEGRATION / PLUGIN_DEVELOPER_GUIDE
+├── watchdog-rs/                     # Rust 通用看门狗（systemd + HTTP 探活）
+│   ├── src/main.rs                  #   监控循环 / sd_notify / HTTP probe / 退避
+│   └── install-service.sh           #   通用 systemd 安装（任意后端）
+├── watchdog/                        # 旧 C++ 看门狗（仅留档，不再编译）
 └── ui/                              # 前端源码（Vue 2 + Element UI）
 ```
 
@@ -1160,6 +1179,170 @@ hey -n 10000 -c 100 http://localhost:18080/system/user/list
 
 ---
 
+## 插件沙箱系统（Plugin Sandbox）
+
+RuoYi-Cpp 内置隔离插件沙箱：第三方插件以独立子进程运行，受 **seccomp / Landlock / cgroup v2** 三重隔离，数据库访问经宿主 `db_proxy` 代理并强制 **PostgreSQL RLS** 行级隔离。
+
+> 源码位于 `plugin-sandbox/`（沙箱运行时）+ `src/pluginsandbox/`（宿主接入）。Linux-only，Windows 下自动跳过编译。
+
+### 包格式
+
+插件以**签名包**形式部署，目录名 = `manifest.id`：
+
+```
+plugins_root/
+└── {id}/
+    ├── {id}.so          # 插件二进制（ABI v1）
+    ├── manifest.json    # 清单（含 package_integrity.sha256）
+    ├── manifest.sig     # HMAC-SHA256(manifest 原始字节, sandbox_secret)
+    └── schema.json      # 可选，仅 database.required=true
+```
+
+**manifest.json 关键字段**：
+
+| 字段 | 说明 |
+|---|---|
+| `id` / `version` / `abi_version` | 插件标识与 ABI 版本（当前 `"1"`） |
+| `database.required` | `false` = 无数据库插件（跳过 DB 绑定）；`true` 时需配 `type` |
+| `database.type` | `postgresql` / `mysql` / `mongodb` / `sqlite` |
+| `resources.table_count` | 声明表数，必须与 schema.json 一致（≤8） |
+| `routes[]` | HTTP 路由：method/path/auth(`public`/`permission`)/perm/qps |
+| `package_integrity.files` | 包内每个文件的 sha256（打包工具自动生成） |
+
+### 打包与签名
+
+```bash
+# 方式一：一键导出成品包（dist-packages 清单 + .so → 已签名目录）
+bash plugin-sandbox/scripts/export-packages.sh [sandbox_secret]
+
+# 方式二：对已有包目录重签
+python3 plugin-sandbox/scripts/pack_plugin.py <包目录> <sandbox_secret>
+```
+
+`sandbox_secret` 与 `config.json` 的 `pluginSandbox.sandbox_secret` 一致。**包内容任何改动都必须重新签名**，否则 catalog 判 `Invalid`。
+
+### 配置（config.json → pluginSandbox）
+
+```json
+{
+  "pluginSandbox": {
+    "enabled": true,
+    "sandbox_secret": "<64位hex>",
+    "plugins_root": "/www/wwwroot/ruoyi-plugins",
+    "data_root": "/tmp/ruoyi-sandbox/data",
+    "log_dir": "/tmp/ruoyi-sandbox/logs",
+    "resume_running": true,
+    "database": {
+      "enabled": true,
+      "config_file": "/etc/ruoyi/plugin-database.json"
+    }
+  }
+}
+```
+
+**硬性约束（违反即拒绝启动）**：
+
+- `plugins_root` **不得**与 `document_root`/`frontend.dist_path`/`uploads` 发生祖先/子目录重叠——插件产物不能被 HTTP 静态服务触达。放二进制同级目录时，必须放在工作目录**外面**（如 `/www/wwwroot/ruoyi-plugins`）
+- `data_root` 需预创建且对沙箱可遍历（`chmod 755`）；`install-state/`、`db-state/` 自动要求 `0700` + 进程属主
+- `plugin-database.json` 必须 `0600`、非符号链接路径
+
+### 数据库接入（plugin-database.json）
+
+```json
+{
+  "version": 1, "enabled": true,
+  "state_dir": "/tmp/ruoyi-sandbox/db-state",
+  "sources": {
+    "plugin_pg": {
+      "type": "postgresql", "host": "127.0.0.1", "port": 5432,
+      "database": "ruoyi_plugin_{id}", "user": "plugin_{id}",
+      "password_env": "PLUGIN_RUNTIME_PASSWORD",
+      "admin_user": "postgres",
+      "admin_password_env": "PLUGIN_INSTALLER_PASSWORD",
+      "tls": { "required": false }
+    }
+  },
+  "defaults": { "postgresql": "plugin_pg" },
+  "plugins": {
+    "dbtest": { "source": "plugin_pg",
+                "operations": ["query","execute","begin","commit","rollback"] }
+  }
+}
+```
+
+- `{id}` 占位符按插件 ID 展开：库 `ruoyi_plugin_{id}`、角色 `plugin_{id}`
+- **PG 模式需要管理员预建**（provisioner 只建 schema/表/RLS，不建库不建角色）：
+
+```sql
+CREATE ROLE plugin_{id} LOGIN PASSWORD '<PLUGIN_RUNTIME_PASSWORD>';
+CREATE DATABASE ruoyi_plugin_{id} OWNER postgres;  -- owner 不能是 runtime 角色
+```
+
+- schema.json 自动补 `plugin_id` 列 + `FORCE RLS`（策略 `current_setting('app.plugin_id')`），scope 为 `plugin_{id}` schema
+- 运行时密码经环境变量注入：`PLUGIN_RUNTIME_PASSWORD` / `PLUGIN_INSTALLER_PASSWORD`
+
+### 生命周期 API（异步，202 + operation_id）
+
+| 端点 | 说明 |
+|---|---|
+| `POST /api/plugin-sandbox/scan` | 重扫 plugins_root |
+| `GET /api/plugin-sandbox/plugins` | catalog 列表（state/valid/error） |
+| `POST /api/plugin-sandbox/{id}/install` | 登记安装（跑 DB provisioner），不启动 |
+| `POST /api/plugin-sandbox/{id}/start` | 启动（Staged → Running，拉起沙箱子进程） |
+| `POST /api/plugin-sandbox/{id}/stop` `/drain` `/reload` `/uninstall` `/update` `/reinstall` | 生命周期操作 |
+| `GET /api/plugin-sandbox/operations/{operation_id}` | 查异步操作终态 |
+| `GET /api/plugin-sandbox/installations/{id}` | 查持久安装 journal |
+| `GET /api/plugin-sandbox/database/status/{id}` | 查插件数据库 provision 状态 |
+
+生命周期 POST 返回 `202 {operation_id, status_url}`，**202 只代表受理**；同插件并发操作返回 409。`needs_review` 状态的 journal 需管理员处理后同包重试（不同 digest 会 `unfinished_digest_conflict`，需删除 `install-state/{id}.json`）。
+
+插件 HTTP 路由经宿主反代到沙箱子进程，前缀 `/api/plugin/{id}/...`；`route_perms` 可给路由配权限点。
+
+---
+
+## 生产部署：Rust 看门狗 + systemd
+
+`watchdog-rs/` 是通用进程守护（**与后端语言无关**，Go/Java/C#/C++ 均可），替代旧的 C++ 看门狗（`watchdog/watchdog.cc` 仅留档不再编译）。
+
+**能力**：进程拉起/退出检测、HTTP 探活（任意响应=活，拒连/超时=死）、进程名校验防 PID 复用、崩溃指数退避、systemd `sd_notify`（`READY`/`WATCHDOG`/`STOPPING`/`STATUS`）、日志轮转、多实例。
+
+### 构建
+
+```bash
+cd watchdog-rs && cargo build --release
+# 产物：target/release/ruoyi-watchdog
+```
+
+### 通用安装（任意后端）
+
+```bash
+sudo SERVICE=order-service WORKDIR=/opt/order \
+     EXE=/opt/order/order-service \
+     ARGS="-config prod.yaml" \
+     PROBE_URL=http://127.0.0.1:8080/healthz \
+     GRACE_SECONDS=15 \
+     ./watchdog-rs/install-service.sh
+```
+
+生成 `/etc/systemd/system/<SERVICE>.service` + `/etc/<SERVICE>-watchdog.env`(0600) + `/var/log/<SERVICE>-watchdog/`。环境变量：`EXE`/`ARGS`/`WORKDIR`/`PROBE_URL`/`PROBE_METHOD`/`PROBE_STATUS`/`PROBE_EXPECT`/`PROBE_INTERVAL`/`GRACE_SECONDS`/`RESTART_DELAY` 等。
+
+**后端要点**：Java 用 `EXE=/usr/bin/java ARGS="-jar app.jar"` + `GRACE_SECONDS=120`；C# framework-dependent 用 `ARGS="/path/app.dll"`；无 HTTP 端点可只配 `EXE` 走进程退出检测。
+
+### ruoyi-cpp 专用部署
+
+```bash
+cd watchdog-rs && sudo ./install-systemd.sh
+# 或全量部署包：build-Linux/ruoyi-deploy.tar.gz 内含 deploy.sh 一键脚本
+```
+
+生产实测要点：
+
+- 依赖库不在系统路径时打包 `LD_LIBRARY_PATH` 进 env 文件（`ruoyi-libs.tar.gz` → `/opt/ruoyi/lib`）
+- `plugins_root` 必须在 document_root 外（见上文硬性约束）
+- 插件数据库功能需要 `/etc/ruoyi/plugin-database.json` + env 两个密码变量 + 预建 PG 角色/库
+
+---
+
 ## 版本升级指南
 
 ### 从 v1.2.x 升级到 v1.3.3
@@ -1277,6 +1460,11 @@ cp ruoyi-cpp.v1.2.x ./ruoyi-cpp
 - **后台线程优雅退出**：`HotConfig`、`LicenseWatcher` 线程改 joinable，`stop()` 真正等待退出，析构兜底防 `std::terminate`；`LicenseWatcher` 轮询睡眠改 1s 粒度，停服秒级返回
 - **首启自动生成默认配置**：`config.json` 缺失时按 `DefaultConfig.h` 内嵌模板生成（SQLite 模式），再进入许可证校验
 - **WAF 防火墙**（`src/waf/`）：`WafEngine` 正则规则引擎（内置 SQLi / XSS / 路径穿越 / 命令注入规则，支持 config.json 追加自定义），`CidrMatcher` IP 黑白名单，`NftBan` Linux nftables 内核层封禁（SYN 阶段 DROP，无权限自动降级为应用层封禁），`WafCtrl` 提供 `/monitor/waf/**` 管理接口（统计 / 拦截日志 / 封禁 / 规则 / CIDR / URI / UA 名单）
+- **插件沙箱系统**（`plugin-sandbox/` + `src/pluginsandbox/`，Linux-only）：第三方插件以独立子进程运行，seccomp + Landlock + cgroup v2 三重隔离；HMAC 签名包（`{id}.so` + `manifest.json` + `manifest.sig` + 可选 `schema.json`）；catalog 扫描校验、install/update/reinstall/start/stop/drain/reload/uninstall 异步生命周期（202 + operation_id 轮询）；持久化 install journal（`needs_review` 复核态）；插件路由经宿主反代 `/api/plugin/{id}/...` 并支持权限点绑定
+- **插件数据库代理**（`plugin-sandbox/database/`）：PG/MySQL/Mongo/SQLite provisioner，`plugin-database.json` 策略文件（`0600` 非软链校验）；PG 强制 `plugin_{id}` 独立库 + `plugin_{id}` schema + `FORCE RLS`（`app.plugin_id` 策略）行级隔离；数据库名/角色 `plugin_{id}`/`ruoyi_plugin_{id}` 模板展开；TLS 可选
+- **Rust 看门狗**（`watchdog-rs/`）：通用多后端进程守护（Go/Java/C#/C++ 均可），HTTP 探活（方法/状态码/响应体匹配可配）、进程名校验防 PID 复用、崩溃指数退避、systemd `sd_notify` 全套；`install-service.sh` 参数化生成 unit + env(0600)，`install-systemd.sh` 为 ruoyi-cpp 专用入口
+- **启动入口模块化**：`src/main.cc` 拆分为 `src/main/main/` 8 个阶段模块（EarlyInit/ConfigInit/HttpSetup/RoutesSetup/CertRoutes/StartupAdvice/RuntimeSetup/DbConnStr），共享 `AppContext`；旧 `src/main.cc` 留档不编译
+- **安全基线收紧**：`PluginArtifactGuard`（插件产物目录不得与 document_root/frontend/uploads 重叠）、install-state/db-state `0700` 属主校验、plugin-database.json 权限与软链校验、`legacy plugins[] autostart` 禁用（改走 plugins_root + 显式 start）
 
 ### v1.3.2
 
@@ -1364,7 +1552,7 @@ cp ruoyi-cpp.v1.2.x ./ruoyi-cpp
 
 ## 交流群
 
-QQ 交流群：**782798239**
+QQ 交流群：**7827982393**
 
 广州市八股文科技官网：<http://www.gzbgw.com>
 

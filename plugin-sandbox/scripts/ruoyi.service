@@ -1,0 +1,57 @@
+# ============================================================================
+# ruoyi.service — RuoYi-Cpp 主程序 + 插件沙箱宿主 systemd 单元模板
+# 说明书 §16.1：少一行就漏一项隔离。部署时按实际路径调整
+# ExecStart / User / Group / ReadWritePaths。
+# ============================================================================
+[Unit]
+Description=RuoYi-Cpp host + plugin sandbox supervisor
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=ruoyi
+Group=ruoyi
+ExecStart=/opt/ruoyi/bin/ruoyi
+# 沙箱子进程由主程序 posix_spawn 拉起（__sandbox 角色），
+# 它们继承本单元的沙箱属性 + 各自 namespace/rlimit/seccomp。
+
+# ---- systemd 级加固（说明书 §16.1，12 项）----
+NoNewPrivileges=true
+RestrictSUIDSGID=true
+LockPersonality=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+MemoryDenyWriteExecute=true        # W^X：配合 seccomp mprotect 掩码
+SystemCallArchitectures=native
+SystemCallFilter=@system-service ~@privileged ~@resources ~@mount
+SystemCallErrorNumber=EPERM        # 宿主 EPERM；沙箱子进程内是 KILL_PROCESS
+RestrictNamespaces=~uts ipc pid mnt net   # 宿主要 unshare 建闸门，放行；
+                                        # 沙箱内再由 seccomp 收死
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+LimitNOFILE=65535
+TasksMax=2000
+OOMPolicy=stop                     # OOM 只杀本单元，不连坐 PG/Redis
+Restart=on-failure
+RestartSec=2s
+StartLimitBurst=5
+# ExecStopPost=/usr/local/bin/ruoyi-on-stop   # OOM 时留"谁在那一刻活着"快照
+
+# cgroup v2 委托（可选）：把 /sys/fs/cgroup/ruoyi-sandbox 子树
+# 委托给 ruoyi 用户，插件沙箱 cgroup 由宿主进程自行管理
+# （pluginSandbox.cgroup_root=/sys/fs/cgroup/ruoyi-sandbox）
+# 需要在 system.conf 或 drop-in 中启用：
+#   systemctl set-property ruoyi.service \
+#     Delegate=cpu memory pids io
+
+# 唯一可写路径（插件数据目录 + 日志 + ctl 状态）
+ReadWritePaths=/opt/ruoyi/data /opt/ruoyi/logs /opt/ruoyi/run
+
+[Install]
+WantedBy=multi-user.target

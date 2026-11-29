@@ -1,4 +1,5 @@
 #pragma once
+#include "PluginArtifactGuard.h"
 #include <drogon/drogon.h>
 #include <json/json.h>
 #include <fstream>
@@ -73,7 +74,7 @@ private:
 
                 // SPA 回退：找不到文件就返回 index.html
                 auto tryServe = [&](const std::string &fp) -> bool {
-                    if (!fs::exists(fp) || fs::is_directory(fp)) return false;
+                    if (!PluginArtifactGuard::allowedLocalFile(fp, dist)) return false;
                     std::ifstream f(fp, std::ios::binary);
                     if (!f) return false;
                     std::ostringstream ss; ss << f.rdbuf();

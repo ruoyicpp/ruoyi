@@ -308,6 +308,10 @@ std::optional<int> configInit(int argc, char* argv[], AppContext& ctx) {
     }());
     ctx.cfgLoader = cfgLoader;
 
+    // localhost 免令牌直访开关（默认关闭，生产环境必须保持 false）
+    SecurityUtils::setAllowLocalhostAuth(
+        cfgLoader->raw()["security"].get("allow_localhost_auth", false).asBool());
+
     {
         const auto& root = cfgLoader->raw();
         Log::LogConfig logConfig;

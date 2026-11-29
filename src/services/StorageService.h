@@ -56,8 +56,10 @@
 #include <iomanip>
 #include <sstream>
 #include <ctime>
+#include <cctype>
 #include <curl/curl.h>
 #include <iostream>
+#include <openssl/evp.h>
 
 #ifdef RUOYI_USE_MINIO_CPP
 #include <miniocpp/client.h>
@@ -120,6 +122,8 @@ public:
         if (type_ == "local")   return uploadLocal(filename, data);
         if (type_ == "minio")  return uploadMinio(filename, data, contentType);
         if (type_ == "s3")     return uploadS3(filename, data, contentType);
+        if (type_ == "oss")    return uploadOss(filename, data, contentType);
+        if (type_ == "cos")    return uploadCos(filename, data, contentType);
         return uploadLocal(filename, data);
     }
 
@@ -145,6 +149,8 @@ public:
 #endif
         }
         if (type_ == "s3")     return deleteS3(filename);
+        if (type_ == "oss")    return removeOss(filename);
+        if (type_ == "cos")    return removeCos(filename);
         return false;
     }
 
@@ -173,6 +179,8 @@ public:
 #endif
         }
         // S3/MinIO: GET /?list-type=2&prefix=...
+        if (type_ == "oss") return listOss(prefix);
+        if (type_ == "cos") return listCos(prefix);
         return listS3(prefix);
     }
 
@@ -467,6 +475,214 @@ private:
             pos = end + 6;
         }
         return keys;
+    }
+
+    // ── 通用 HTTP 请求（libcurl）──────────────────────
+    struct HttpResp { long code = 0; std::string body; };
+    static HttpResp httpRequest(const std::string &method, const std::string &url,
+                                const std::vector<std::string> &headers,
+                                const std::string &body = "") {
+        HttpResp r;
+        CURL *curl = curl_easy_init();
+        if (!curl) return r;
+        struct curl_slist *hdrs = nullptr;
+        for (auto &h : headers) hdrs = curl_slist_append(hdrs, h.c_str());
+        curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+        curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION,
+            +[](char *p, size_t, size_t n, void *u) -> size_t {
+                ((std::string*)u)->append(p, n); return n;
+            });
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &r.body);
+        if (!body.empty()) {
+            curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.data());
+            curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)body.size());
+        }
+        curl_easy_perform(curl);
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &r.code);
+        curl_slist_free_all(hdrs);
+        curl_easy_cleanup(curl);
+        return r;
+    }
+
+    static std::string stripScheme(const std::string &url) {
+        if (url.rfind("http://",  0) == 0) return url.substr(7);
+        if (url.rfind("https://", 0) == 0) return url.substr(8);
+        return url;
+    }
+
+    static std::string base64Encode(const std::vector<uint8_t> &data) {
+        static const char *tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        std::string out;
+        out.reserve((data.size() + 2) / 3 * 4);
+        for (size_t i = 0; i < data.size(); i += 3) {
+            uint32_t n = data[i] << 16;
+            if (i + 1 < data.size()) n |= data[i + 1] << 8;
+            if (i + 2 < data.size()) n |= data[i + 2];
+            out += tbl[(n >> 18) & 63];
+            out += tbl[(n >> 12) & 63];
+            out += (i + 1 < data.size()) ? tbl[(n >> 6) & 63] : '=';
+            out += (i + 2 < data.size()) ? tbl[n & 63] : '=';
+        }
+        return out;
+    }
+
+    static std::string urlEncode(const std::string &s) {
+        std::ostringstream ss;
+        for (unsigned char c : s) {
+            if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') ss << (char)c;
+            else ss << '%' << std::hex << std::setw(2) << std::setfill('0') << (int)c;
+        }
+        return ss.str();
+    }
+
+    static std::string gmtNow() {
+        time_t now = time(nullptr);
+        char buf[64];
+        struct tm *gmt = gmtime(&now);
+        strftime(buf, sizeof(buf), "%a, %d %b %Y %H:%M:%S GMT", gmt);
+        return buf;
+    }
+
+    // ── 阿里云 OSS（type=oss）──────────────────────
+    // 签名: Authorization: OSS AccessKeyId:base64(hmac-sha1(Secret, StringToSign))
+    std::string uploadOss(const std::string &filename, const std::string &data,
+                          const std::string &contentType) {
+        std::string date = gmtNow();
+        std::string resource = "/" + bucket_ + "/" + filename;
+        std::string stringToSign = "PUT\n\n" + contentType + "\n" + date + "\n" + resource;
+        std::string auth = "OSS " + accessKey_ + ":" + base64Encode(hmacSha1(secretKey_, stringToSign));
+        std::string host = stripScheme(endpoint_);
+        std::string url = "https://" + bucket_ + "." + host + "/" + filename;
+        auto r = httpRequest("PUT", url,
+            {"Authorization: " + auth, "Date: " + date, "Content-Type: " + contentType}, data);
+        if (r.code < 200 || r.code >= 300) {
+            std::cerr << "[Storage] OSS PUT failed HTTP " << r.code << " " << r.body << std::endl;
+            return "";
+        }
+        std::string base = publicUrl_.empty() ? ("https://" + bucket_ + "." + host) : publicUrl_;
+        return base + "/" + filename;
+    }
+
+    bool removeOss(const std::string &filename) {
+        std::string date = gmtNow();
+        std::string resource = "/" + bucket_ + "/" + filename;
+        std::string stringToSign = "DELETE\n\n\n" + date + "\n" + resource;
+        std::string auth = "OSS " + accessKey_ + ":" + base64Encode(hmacSha1(secretKey_, stringToSign));
+        std::string host = stripScheme(endpoint_);
+        std::string url = "https://" + bucket_ + "." + host + "/" + filename;
+        auto r = httpRequest("DELETE", url, {"Authorization: " + auth, "Date: " + date});
+        return r.code >= 200 && r.code < 300;
+    }
+
+    std::vector<std::string> listOss(const std::string &prefix) {
+        std::string date = gmtNow();
+        std::string query = "list-type=2" + (prefix.empty() ? "" : "&prefix=" + prefix);
+        std::string resource = "/" + bucket_ + "/?" + query;
+        std::string stringToSign = "GET\n\n\n" + date + "\n" + resource;
+        std::string auth = "OSS " + accessKey_ + ":" + base64Encode(hmacSha1(secretKey_, stringToSign));
+        std::string host = stripScheme(endpoint_);
+        std::string url = "https://" + bucket_ + "." + host + "/?" + query;
+        auto r = httpRequest("GET", url, {"Authorization: " + auth, "Date: " + date});
+        std::vector<std::string> keys;
+        size_t pos = 0;
+        while ((pos = r.body.find("<Key>", pos)) != std::string::npos) {
+            pos += 5;
+            auto end = r.body.find("</Key>", pos);
+            if (end == std::string::npos) break;
+            keys.push_back(r.body.substr(pos, end - pos));
+            pos = end + 6;
+        }
+        return keys;
+    }
+
+    // ── 腾讯云 COS（type=cos）──────────────────────
+    // 签名: q-sign-algorithm=sha1&q-ak=...&q-sign-time=...&q-key-time=...&q-header-list=...&q-url-param-list=...&q-signature=...
+    std::string cosAuth(const std::string &method, const std::string &path,
+                        const std::string &headerList, const std::string &headerStr) {
+        time_t now = time(nullptr);
+        time_t end = now + 600;
+        std::string keyTime = std::to_string(now) + ";" + std::to_string(end);
+        std::string signKey = hmacSha1Hex(secretKey_, keyTime);
+        std::string httpString = method + "\n" + path + "\n\n" + headerStr + "\n";
+        std::string stringToSign = "sha1\n" + keyTime + "\n" + sha1Hex(httpString) + "\n";
+        std::string signature = hmacSha1Hex(signKey, stringToSign);
+        return "q-sign-algorithm=sha1&q-ak=" + accessKey_ +
+               "&q-sign-time=" + keyTime + "&q-key-time=" + keyTime +
+               "&q-header-list=" + headerList + "&q-url-param-list=&q-signature=" + signature;
+    }
+
+    std::string uploadCos(const std::string &filename, const std::string &data,
+                          const std::string &contentType) {
+        std::string host = bucket_ + "." + stripScheme(endpoint_);
+        std::string path = "/" + filename;
+        std::string headerStr = "content-type=" + urlEncode(contentType) + "&host=" + urlEncode(host);
+        std::string auth = cosAuth("put", path, "content-type;host", headerStr);
+        std::string url = "https://" + host + path;
+        auto r = httpRequest("PUT", url,
+            {"Authorization: " + auth, "Content-Type: " + contentType, "Host: " + host}, data);
+        if (r.code < 200 || r.code >= 300) {
+            std::cerr << "[Storage] COS PUT failed HTTP " << r.code << " " << r.body << std::endl;
+            return "";
+        }
+        std::string base = publicUrl_.empty() ? ("https://" + host) : publicUrl_;
+        return base + path;
+    }
+
+    bool removeCos(const std::string &filename) {
+        std::string host = bucket_ + "." + stripScheme(endpoint_);
+        std::string path = "/" + filename;
+        std::string headerStr = "host=" + urlEncode(host);
+        std::string auth = cosAuth("delete", path, "host", headerStr);
+        std::string url = "https://" + host + path;
+        auto r = httpRequest("DELETE", url,
+            {"Authorization: " + auth, "Host: " + host});
+        return r.code >= 200 && r.code < 300;
+    }
+
+    std::vector<std::string> listCos(const std::string &prefix) {
+        std::string host = bucket_ + "." + stripScheme(endpoint_);
+        std::string path = "/";
+        std::string query = "list-type=2" + (prefix.empty() ? "" : "&prefix=" + prefix);
+        std::string headerStr = "host=" + urlEncode(host);
+        std::string auth = cosAuth("get", path, "host", headerStr);
+        std::string url = "https://" + host + "/?" + query;
+        auto r = httpRequest("GET", url,
+            {"Authorization: " + auth, "Host: " + host});
+        std::vector<std::string> keys;
+        size_t pos = 0;
+        while ((pos = r.body.find("<Key>", pos)) != std::string::npos) {
+            pos += 5;
+            auto end = r.body.find("</Key>", pos);
+            if (end == std::string::npos) break;
+            keys.push_back(r.body.substr(pos, end - pos));
+            pos = end + 6;
+        }
+        return keys;
+    }
+
+    static std::string sha1Hex(const std::string &data) {
+        unsigned char h[SHA_DIGEST_LENGTH];
+        SHA1((const unsigned char *)data.data(), data.size(), h);
+        std::ostringstream ss;
+        for (auto b : h) ss << std::hex << std::setw(2) << std::setfill('0') << (int)b;
+        return ss.str();
+    }
+
+    static std::vector<uint8_t> hmacSha1(const std::string &key, const std::string &msg) {
+        unsigned char h[EVP_MAX_MD_SIZE]; unsigned int len = 0;
+        HMAC(EVP_sha1(), key.data(), (int)key.size(),
+             (const unsigned char *)msg.data(), msg.size(), h, &len);
+        return {h, h + len};
+    }
+
+    static std::string hmacSha1Hex(const std::string &key, const std::string &msg) {
+        auto h = hmacSha1(key, msg);
+        std::ostringstream ss;
+        for (auto b : h) ss << std::hex << std::setw(2) << std::setfill('0') << (int)b;
+        return ss.str();
     }
 
     static std::string sha256Hex(const std::string &data) {

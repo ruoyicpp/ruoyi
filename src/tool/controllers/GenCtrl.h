@@ -57,7 +57,7 @@ public:
         auto& db = DatabaseService::instance();
         auto t = db.queryParams(
             "SELECT table_id,table_name,table_comment,class_name,package_name,module_name,"
-            "business_name,function_name,function_author,gen_type,gen_path,options,remark "
+            "business_name,function_name,function_author,gen_type,gen_path,sub_table_name,sub_table_fk_name,options,remark "
             "FROM gen_table WHERE table_id=$1", {std::to_string(tableId)});
         if (!t.ok() || t.rows()==0) { RESP_ERR(cb, "表不存在"); return; }
         auto info = tableRowToJson(t, 0);
@@ -316,12 +316,13 @@ public:
         db.execParams(
             "UPDATE gen_table SET table_comment=$1,class_name=$2,package_name=$3,module_name=$4,"
             "business_name=$5,function_name=$6,function_author=$7,gen_type=$8,gen_path=$9,"
-            "options=$10,remark=$11,update_time=NOW() WHERE table_id=$12",
+            "sub_table_name=$10,sub_table_fk_name=$11,options=$12,remark=$13,update_time=NOW() WHERE table_id=$14",
             {tbl["tableComment"].asString(), tbl["className"].asString(),
              tbl["packageName"].asString(), tbl["moduleName"].asString(),
              tbl["businessName"].asString(), tbl["functionName"].asString(),
              tbl["functionAuthor"].asString(), tbl.get("genType","0").asString(),
-             tbl.get("genPath","/").asString(), tbl.get("options","").asString(),
+             tbl.get("genPath","/").asString(), tbl.get("subTableName","").asString(),
+             tbl.get("subTableFkName","").asString(), tbl.get("options","").asString(),
              tbl.get("remark","").asString(), std::to_string(tbl["tableId"].asInt64())});
         // 更新列配置
         if (tbl.isMember("columns") && tbl["columns"].isArray()) {
@@ -360,8 +361,16 @@ public:
         auto info = loadTableInfo(tableId);
         if (info.tableName.empty()) { RESP_ERR(cb, "表不存在"); return; }
         Json::Value data;
-        data["vue/index.vue"]                                = genVue(info);
-        data["vue3/index.vue"]                               = genVue3(info);
+        if (info.isMasterDetail()) {
+            data["vue/index.vue"]  = genVueMasterDetail(info);
+            data["vue3/index.vue"] = genVue3MasterDetail(info);
+        } else if (info.isTree()) {
+            data["vue/index.vue"]  = genVueTree(info);
+            data["vue3/index.vue"] = genVue3Tree(info);
+        } else {
+            data["vue/index.vue"]  = genVue(info);
+            data["vue3/index.vue"] = genVue3(info);
+        }
         data["src/controller/" + info.className + "Ctrl.h"]  = genController(info);
         data["src/service/"    + info.className + "Service.h"] = genService(info);
         data["sql/"            + info.tableName + ".sql"]     = genSql(info);
@@ -380,7 +389,10 @@ public:
         data["controller"] = genController(info);
         data["service"]    = genService(info);
         data["sql"]        = genSql(info);
-        data["vue"]        = genVue(info);
+        data["vue"]        = info.isMasterDetail() ? genVueMasterDetail(info)
+                             : info.isTree() ? genVueTree(info) : genVue(info);
+        data["vue3"]       = info.isMasterDetail() ? genVue3MasterDetail(info)
+                             : info.isTree() ? genVue3Tree(info) : genVue3(info);
         data["api"]        = genApi(info);
         // 以 JSON 下载形式返回
         auto resp = drogon::HttpResponse::newHttpResponse();
@@ -414,7 +426,10 @@ public:
             item["controller"] = genController(info);
             item["service"]    = genService(info);
             item["sql"]        = genSql(info);
-            item["vue"]        = genVue(info);
+            item["vue"]        = info.isMasterDetail() ? genVueMasterDetail(info)
+                                 : info.isTree() ? genVueTree(info) : genVue(info);
+            item["vue3"]       = info.isMasterDetail() ? genVue3MasterDetail(info)
+                                 : info.isTree() ? genVue3Tree(info) : genVue3(info);
             item["api"]        = genApi(info);
             result[tbl] = item;
         }
@@ -467,12 +482,16 @@ private:
         std::string tableName, tableComment, className;
         std::string packageName="com.ruoyi", moduleName, businessName;
         std::string functionName, functionAuthor="ruoyi";
+        std::string genType="0", subTableName, subTableFkName, options;
+        std::string treeCode, treeParentCode="parent_id", treeName;
         std::vector<ColInfo> columns;
         // 注意：不缓存 pkCol 指针以避免 vector 重新分配后悬空
         const ColInfo* pkCol() const {
             for (auto& c : columns) if (c.isPk) return &c;
             return nullptr;
         }
+        bool isTree() const { return genType == "1"; }
+        bool isMasterDetail() const { return genType == "2" && !subTableName.empty(); }
     };
 
     TableInfo loadTableInfo(long tableId) {
@@ -480,7 +499,8 @@ private:
         auto& db = DatabaseService::instance();
         auto t = db.queryParams(
             "SELECT table_id,table_name,table_comment,class_name,package_name,module_name,"
-            "business_name,function_name,function_author FROM gen_table WHERE table_id=$1",
+            "business_name,function_name,function_author,gen_type,sub_table_name,sub_table_fk_name,options "
+            "FROM gen_table WHERE table_id=$1",
             {std::to_string(tableId)});
         if (!t.ok() || t.rows()==0) return info;
         info.tableId      = t.longVal(0,0);
@@ -492,6 +512,20 @@ private:
         info.businessName = t.str(0,6);
         info.functionName = t.str(0,7);
         info.functionAuthor = t.str(0,8).empty() ? "ruoyi" : t.str(0,8);
+        info.genType      = t.str(0,9).empty() ? "0" : t.str(0,9);
+        info.subTableName = t.str(0,10);
+        info.subTableFkName = t.str(0,11);
+        info.options      = t.str(0,12);
+        // 解析 options JSON：树表 treeCode/treeParentCode/treeName
+        if (!info.options.empty()) {
+            Json::Value opt; Json::CharReaderBuilder rb; std::string errs;
+            std::istringstream is(info.options);
+            if (Json::parseFromStream(rb, is, &opt, &errs)) {
+                info.treeCode       = opt.get("treeCode", "").asString();
+                info.treeParentCode = opt.get("treeParentCode", "parent_id").asString();
+                info.treeName       = opt.get("treeName", "").asString();
+            }
+        }
         auto cols = db.queryParams(
             "SELECT column_name,column_comment,column_type,java_type,java_field,"
             "is_pk,is_insert,is_edit,is_list,is_query,html_type,dict_type,query_type "
@@ -1078,6 +1112,318 @@ private:
         return o.str();
     }
 
+    // ── 树表模板（Vue3）──────────────────────────────────────────────
+    std::string genVue3Tree(const TableInfo& t) {
+        std::ostringstream o;
+        std::string pk     = t.pkCol() ? t.pkCol()->javaField : "id";
+        std::string Cls    = t.className;
+        std::string perm   = t.moduleName + ":" + t.businessName;
+        std::string parentField = t.treeParentCode.empty() ? "parentId" : toCamelCase(t.treeParentCode, false);
+        std::string nameField   = t.treeName.empty() ? "label" : toCamelCase(t.treeName, false);
+
+        std::vector<const ColInfo*> listFields, editFields;
+        for (auto& c : t.columns) {
+            if (c.isList && !c.isPk) listFields.push_back(&c);
+            if (c.isEdit && !c.isPk) editFields.push_back(&c);
+        }
+
+        o << "<template>\n  <div class=\"app-container\">\n";
+        o << "    <el-row :gutter=\"10\" class=\"mb8\">\n";
+        o << "      <el-col :span=\"1.5\"><el-button type=\"primary\" plain :icon=\"Plus\" @click=\"handleAdd()\" v-hasPermi=\"['" << perm << ":add']\">新增</el-button></el-col>\n";
+        o << "      <el-col :span=\"1.5\"><el-button type=\"info\" plain :icon=\"Sort\" @click=\"toggleExpandAll\">展开/折叠</el-button></el-col>\n";
+        o << "    </el-row>\n";
+        o << "    <el-table v-loading=\"loading\" :data=\"treeData\" row-key=\"" << pk << "\" :tree-props=\"{ children: 'children' }\" ref=\"tableRef\">\n";
+        for (auto* c : listFields)
+            o << "      <el-table-column prop=\"" << c->javaField << "\" label=\"" << c->colComment << "\" align=\"center\" />\n";
+        o << "      <el-table-column label=\"操作\" align=\"center\" width=\"220\">\n";
+        o << "        <template #default=\"{ row }\">\n";
+        o << "          <el-button link type=\"primary\" :icon=\"Edit\" @click=\"handleUpdate(row)\" v-hasPermi=\"['" << perm << ":edit']\">修改</el-button>\n";
+        o << "          <el-button link type=\"primary\" :icon=\"Plus\" @click=\"handleAdd(row)\" v-hasPermi=\"['" << perm << ":add']\">新增</el-button>\n";
+        o << "          <el-button link type=\"primary\" :icon=\"Delete\" @click=\"handleDelete(row)\" v-hasPermi=\"['" << perm << ":remove']\">删除</el-button>\n";
+        o << "        </template>\n";
+        o << "      </el-table-column>\n";
+        o << "    </el-table>\n";
+        o << "    <el-dialog :title=\"title\" v-model=\"open\" width=\"500px\" append-to-body>\n";
+        o << "      <el-form ref=\"formRef\" :model=\"form\" :rules=\"rules\" label-width=\"100px\">\n";
+        o << "        <el-form-item label=\"上级\" prop=\"" << parentField << "\">\n";
+        o << "          <el-tree-select v-model=\"form." << parentField << "\" :data=\"treeOptions\" :props=\"{ value: '" << pk << "', label: '" << nameField << "', children: 'children' }\" value-key=\"" << pk << "\" placeholder=\"请选择上级\" check-strictly />\n";
+        o << "        </el-form-item>\n";
+        for (auto* c : editFields) {
+            if (c->javaField == parentField) continue;
+            o << "        <el-form-item label=\"" << c->colComment << "\" prop=\"" << c->javaField << "\">\n";
+            o << "          <el-input v-model=\"form." << c->javaField << "\" placeholder=\"请输入" << c->colComment << "\" />\n";
+            o << "        </el-form-item>\n";
+        }
+        o << "      </el-form>\n";
+        o << "      <template #footer>\n";
+        o << "        <el-button type=\"primary\" @click=\"submitForm\">确 定</el-button>\n";
+        o << "        <el-button @click=\"open = false\">取 消</el-button>\n";
+        o << "      </template>\n";
+        o << "    </el-dialog>\n  </div>\n</template>\n\n";
+
+        o << "<script setup>\n";
+        o << "import { ref, reactive, onMounted } from 'vue'\n";
+        o << "import { Plus, Edit, Delete, Sort } from '@element-plus/icons-vue'\n";
+        o << "import { list" << Cls << ", get" << Cls << ", add" << Cls << ", update" << Cls << ", del" << Cls << " } from '@/api/" << t.moduleName << "/" << t.businessName << "'\n";
+        o << "import { ElMessage, ElMessageBox } from 'element-plus'\n\n";
+        o << "const loading = ref(false)\n";
+        o << "const treeData = ref([])\n";
+        o << "const treeOptions = ref([])\n";
+        o << "const open = ref(false)\n";
+        o << "const title = ref('')\n";
+        o << "const formRef = ref(null)\n";
+        o << "const tableRef = ref(null)\n";
+        o << "const form = ref({})\n";
+        o << "const rules = reactive({})\n\n";
+        o << "function buildTree(list) {\n";
+        o << "  const map = {}; const roots = []\n";
+        o << "  list.forEach(item => { item.children = []; map[item." << pk << "] = item })\n";
+        o << "  list.forEach(item => {\n";
+        o << "    const pid = item." << parentField << "\n";
+        o << "    if (pid && map[pid]) map[pid].children.push(item)\n";
+        o << "    else roots.push(item)\n  })\n  return roots\n}\n\n";
+        o << "function getList() {\n  loading.value = true\n";
+        o << "  list" << Cls << "({}).then(res => {\n";
+        o << "    treeData.value = buildTree(res.rows || [])\n";
+        o << "    treeOptions.value = [{ " << pk << ": 0, " << nameField << ": '顶级', children: treeData.value }]\n";
+        o << "    loading.value = false\n  })\n}\n";
+        o << "function toggleExpandAll() { tableRef.value?.store?.states?.treeData?.forEach(n => tableRef.value.store.toggleTreeExpansion(n)) }\n";
+        o << "function handleAdd(row) { form.value = { " << parentField << ": row ? row." << pk << " : 0 }; open.value = true; title.value = '新增" << t.tableComment << "' }\n";
+        o << "function handleUpdate(row) { get" << Cls << "(row." << pk << ").then(res => { form.value = res.data; open.value = true; title.value = '修改" << t.tableComment << "' }) }\n";
+        o << "function submitForm() { formRef.value?.validate(valid => { if (!valid) return\n";
+        o << "  const fn = form.value." << pk << " ? update" << Cls << " : add" << Cls << "\n";
+        o << "  fn(form.value).then(() => { ElMessage.success('操作成功'); open.value = false; getList() }) }) }\n";
+        o << "function handleDelete(row) { ElMessageBox.confirm('确认删除该节点及其子节点？').then(() => del" << Cls << "(row." << pk << ").then(() => { getList(); ElMessage.success('删除成功') })) }\n";
+        o << "onMounted(() => getList())\n";
+        o << "</script>\n";
+        return o.str();
+    }
+
+    // ── 树表模板（Vue2）──────────────────────────────────────────────
+    std::string genVueTree(const TableInfo& t) {
+        std::ostringstream o;
+        std::string pk     = t.pkCol() ? t.pkCol()->javaField : "id";
+        std::string Cls    = t.className;
+        std::string perm   = t.moduleName + ":" + t.businessName;
+        std::string parentField = t.treeParentCode.empty() ? "parentId" : toCamelCase(t.treeParentCode, false);
+        std::string nameField   = t.treeName.empty() ? "label" : toCamelCase(t.treeName, false);
+
+        std::vector<const ColInfo*> listFields, editFields;
+        for (auto& c : t.columns) {
+            if (c.isList && !c.isPk) listFields.push_back(&c);
+            if (c.isEdit && !c.isPk) editFields.push_back(&c);
+        }
+
+        o << "<template>\n  <div class=\"app-container\">\n";
+        o << "    <el-row :gutter=\"10\" class=\"mb8\">\n";
+        o << "      <el-col :span=\"1.5\"><el-button type=\"primary\" plain icon=\"el-icon-plus\" size=\"mini\" v-hasPermi=\"['" << perm << ":add']\" @click=\"handleAdd()\">新增</el-button></el-col>\n";
+        o << "      <el-col :span=\"1.5\"><el-button type=\"info\" plain icon=\"el-icon-sort\" size=\"mini\" @click=\"toggleExpandAll\">展开/折叠</el-button></el-col>\n";
+        o << "    </el-row>\n";
+        o << "    <el-table v-loading=\"loading\" :data=\"treeData\" row-key=\"" << pk << "\" :tree-props=\"{ children: 'children' }\" ref=\"table\">\n";
+        for (auto* c : listFields)
+            o << "      <el-table-column prop=\"" << c->javaField << "\" label=\"" << c->colComment << "\" align=\"center\" />\n";
+        o << "      <el-table-column label=\"操作\" align=\"center\" class-name=\"small-padding fixed-width\">\n";
+        o << "        <template slot-scope=\"scope\">\n";
+        o << "          <el-button size=\"mini\" type=\"text\" icon=\"el-icon-edit\" v-hasPermi=\"['" << perm << ":edit']\" @click=\"handleUpdate(scope.row)\">修改</el-button>\n";
+        o << "          <el-button size=\"mini\" type=\"text\" icon=\"el-icon-plus\" v-hasPermi=\"['" << perm << ":add']\" @click=\"handleAdd(scope.row)\">新增</el-button>\n";
+        o << "          <el-button size=\"mini\" type=\"text\" icon=\"el-icon-delete\" v-hasPermi=\"['" << perm << ":remove']\" @click=\"handleDelete(scope.row)\">删除</el-button>\n";
+        o << "        </template>\n";
+        o << "      </el-table-column>\n";
+        o << "    </el-table>\n";
+        o << "    <el-dialog :title=\"title\" :visible.sync=\"open\" width=\"500px\" append-to-body>\n";
+        o << "      <el-form ref=\"form\" :model=\"form\" :rules=\"rules\" label-width=\"100px\">\n";
+        o << "        <el-form-item label=\"上级\" prop=\"" << parentField << "\">\n";
+        o << "          <treeselect v-model=\"form." << parentField << "\" :options=\"treeOptions\" :normalizer=\"normalizer\" placeholder=\"请选择上级\" />\n";
+        o << "        </el-form-item>\n";
+        for (auto* c : editFields) {
+            if (c->javaField == parentField) continue;
+            o << "        <el-form-item label=\"" << c->colComment << "\" prop=\"" << c->javaField << "\">\n";
+            o << "          <el-input v-model=\"form." << c->javaField << "\" placeholder=\"请输入" << c->colComment << "\" />\n";
+            o << "        </el-form-item>\n";
+        }
+        o << "      </el-form>\n";
+        o << "      <div slot=\"footer\" class=\"dialog-footer\">\n";
+        o << "        <el-button type=\"primary\" @click=\"submitForm\">确 定</el-button>\n";
+        o << "        <el-button @click=\"cancel\">取 消</el-button>\n";
+        o << "      </div>\n";
+        o << "    </el-dialog>\n  </div>\n</template>\n\n";
+
+        o << "<script>\n";
+        o << "import Treeselect from '@riophae/vue-treeselect'\nimport '@riophae/vue-treeselect/dist/vue-treeselect.css'\n";
+        o << "import { list" << Cls << ", get" << Cls << ", add" << Cls << ", update" << Cls << ", del" << Cls << " } from '@/api/" << t.moduleName << "/" << t.businessName << "'\n\n";
+        o << "export default {\n  name: '" << Cls << "',\n  components: { Treeselect },\n";
+        o << "  data() { return { loading: false, treeData: [], treeOptions: [], open: false, title: '', form: {}, rules: {} } },\n";
+        o << "  created() { this.getList() },\n";
+        o << "  methods: {\n";
+        o << "    normalizer(node) { if (node.children && !node.children.length) delete node.children; return { id: node." << pk << ", label: node." << nameField << ", children: node.children } },\n";
+        o << "    buildTree(list) { const map = {}; const roots = []; list.forEach(i => { i.children = []; map[i." << pk << "] = i }); list.forEach(i => { const p = i." << parentField << "; if (p && map[p]) map[p].children.push(i); else roots.push(i) }); return roots },\n";
+        o << "    getList() { this.loading = true; list" << Cls << "({}).then(res => { this.treeData = this.buildTree(res.rows || []); this.treeOptions = [{ " << pk << ": 0, " << nameField << ": '顶级', children: this.treeData }]; this.loading = false }) },\n";
+        o << "    toggleExpandAll() { this.$refs.table.store.states.treeData.forEach(n => this.$refs.table.store.toggleTreeExpansion(n)) },\n";
+        o << "    cancel() { this.open = false; this.reset() },\n";
+        o << "    reset() { this.form = {}; this.$refs.form && this.$refs.form.resetFields() },\n";
+        o << "    handleAdd(row) { this.reset(); this.form." << parentField << " = row ? row." << pk << " : 0; this.open = true; this.title = '新增" << t.tableComment << "' },\n";
+        o << "    handleUpdate(row) { this.reset(); get" << Cls << "(row." << pk << ").then(res => { this.form = res.data; this.open = true; this.title = '修改" << t.tableComment << "' }) },\n";
+        o << "    submitForm() { this.$refs.form.validate(valid => { if (!valid) return; const fn = this.form." << pk << " ? update" << Cls << " : add" << Cls << "; fn(this.form).then(() => { this.$modal.msgSuccess('操作成功'); this.open = false; this.getList() }) }) },\n";
+        o << "    handleDelete(row) { this.$modal.confirm('确认删除该节点及其子节点？').then(() => del" << Cls << "(row." << pk << ").then(() => { this.getList(); this.$modal.msgSuccess('删除成功') })) }\n";
+        o << "  }\n}\n</script>\n";
+        return o.str();
+    }
+
+    // ── 主子表模板（Vue3）────────────────────────────────────────────
+    std::string genVue3MasterDetail(const TableInfo& t) {
+        std::ostringstream o;
+        std::string pk     = t.pkCol() ? t.pkCol()->javaField : "id";
+        std::string Cls    = t.className;
+        std::string perm   = t.moduleName + ":" + t.businessName;
+        std::string fkField = t.subTableFkName.empty() ? toCamelCase(t.tableName, false) + "Id" : toCamelCase(t.subTableFkName, false);
+
+        std::vector<const ColInfo*> listFields;
+        for (auto& c : t.columns) if (c.isList && !c.isPk) listFields.push_back(&c);
+        auto subCols = loadColumns(t.subTableName);
+
+        o << "<template>\n  <div class=\"app-container\">\n";
+        o << "    <el-table v-loading=\"loading\" :data=\"list\">\n";
+        o << "      <el-table-column type=\"selection\" width=\"55\" align=\"center\" />\n";
+        for (auto* c : listFields)
+            o << "      <el-table-column prop=\"" << c->javaField << "\" label=\"" << c->colComment << "\" align=\"center\" />\n";
+        o << "      <el-table-column label=\"操作\" align=\"center\" width=\"200\">\n";
+        o << "        <template #default=\"{ row }\">\n";
+        o << "          <el-button link type=\"primary\" :icon=\"Edit\" @click=\"handleUpdate(row)\" v-hasPermi=\"['" << perm << ":edit']\">修改</el-button>\n";
+        o << "          <el-button link type=\"primary\" :icon=\"Delete\" @click=\"handleDelete(row)\" v-hasPermi=\"['" << perm << ":remove']\">删除</el-button>\n";
+        o << "        </template>\n";
+        o << "      </el-table-column>\n";
+        o << "    </el-table>\n";
+        o << "    <pagination v-show=\"total > 0\" :total=\"total\" v-model:page=\"queryParams.pageNum\" v-model:limit=\"queryParams.pageSize\" @pagination=\"getList\" />\n";
+        o << "    <el-dialog :title=\"title\" v-model=\"open\" width=\"800px\" append-to-body>\n";
+        o << "      <el-form ref=\"formRef\" :model=\"form\" label-width=\"100px\">\n";
+        for (auto& c : t.columns) {
+            if (!c.isEdit || c.isPk) continue;
+            o << "        <el-form-item label=\"" << c.colComment << "\" prop=\"" << c.javaField << "\"><el-input v-model=\"form." << c.javaField << "\" /></el-form-item>\n";
+        }
+        o << "      </el-form>\n";
+        o << "      <el-divider content-position=\"left\">" << t.subTableName << " 明细</el-divider>\n";
+        o << "      <el-table :data=\"subList\">\n";
+        for (auto& c : subCols) if (!c.isPk && c.colName != t.subTableFkName)
+            o << "        <el-table-column prop=\"" << c.javaField << "\" label=\"" << c.colComment << "\" align=\"center\" />\n";
+        o << "        <el-table-column label=\"操作\" align=\"center\" width=\"120\">\n";
+        o << "          <template #default=\"{ $index }\"><el-button link type=\"danger\" :icon=\"Delete\" @click=\"subList.splice($index, 1)\">删除</el-button></template>\n";
+        o << "        </el-table-column>\n";
+        o << "      </el-table>\n";
+        o << "      <el-button type=\"primary\" plain :icon=\"Plus\" @click=\"addSubRow\">添加明细</el-button>\n";
+        o << "      <template #footer>\n";
+        o << "        <el-button type=\"primary\" @click=\"submitForm\">确 定</el-button>\n";
+        o << "        <el-button @click=\"open = false\">取 消</el-button>\n";
+        o << "      </template>\n";
+        o << "    </el-dialog>\n  </div>\n</template>\n\n";
+
+        o << "<script setup>\n";
+        o << "import { ref, reactive, onMounted } from 'vue'\n";
+        o << "import { Plus, Edit, Delete } from '@element-plus/icons-vue'\n";
+        o << "import { list" << Cls << ", get" << Cls << ", add" << Cls << ", update" << Cls << ", del" << Cls << " } from '@/api/" << t.moduleName << "/" << t.businessName << "'\n";
+        o << "import { ElMessage, ElMessageBox } from 'element-plus'\n\n";
+        o << "const loading = ref(false)\nconst total = ref(0)\nconst list = ref([])\n";
+        o << "const open = ref(false)\nconst title = ref('')\nconst formRef = ref(null)\n";
+        o << "const queryParams = reactive({ pageNum: 1, pageSize: 10 })\n";
+        o << "const form = ref({})\nconst subList = ref([])\n\n";
+        o << "function getList() { loading.value = true; list" << Cls << "(queryParams).then(res => { list.value = res.rows; total.value = res.total; loading.value = false }) }\n";
+        o << "function handleUpdate(row) { get" << Cls << "(row." << pk << ").then(res => { form.value = res.data; subList.value = res.data.subList || []; open.value = true; title.value = '修改" << t.tableComment << "' }) }\n";
+        o << "function addSubRow() { subList.value.push({ " << fkField << ": form.value." << pk << " }) }\n";
+        o << "function submitForm() { const data = { ...form.value, subList: subList.value }; const fn = form.value." << pk << " ? update" << Cls << " : add" << Cls << "; fn(data).then(() => { ElMessage.success('操作成功'); open.value = false; getList() }) }\n";
+        o << "function handleDelete(row) { ElMessageBox.confirm('确认删除？').then(() => del" << Cls << "(row." << pk << ").then(() => { getList(); ElMessage.success('删除成功') })) }\n";
+        o << "onMounted(() => getList())\n";
+        o << "</script>\n";
+        return o.str();
+    }
+
+    // ── 主子表模板（Vue2）────────────────────────────────────────────
+    std::string genVueMasterDetail(const TableInfo& t) {
+        std::ostringstream o;
+        std::string pk     = t.pkCol() ? t.pkCol()->javaField : "id";
+        std::string Cls    = t.className;
+        std::string perm   = t.moduleName + ":" + t.businessName;
+        std::string fkField = t.subTableFkName.empty() ? toCamelCase(t.tableName, false) + "Id" : toCamelCase(t.subTableFkName, false);
+
+        std::vector<const ColInfo*> listFields;
+        for (auto& c : t.columns) if (c.isList && !c.isPk) listFields.push_back(&c);
+        auto subCols = loadColumns(t.subTableName);
+
+        o << "<template>\n  <div class=\"app-container\">\n";
+        o << "    <el-table v-loading=\"loading\" :data=\"list\">\n";
+        o << "      <el-table-column type=\"selection\" width=\"55\" align=\"center\" />\n";
+        for (auto* c : listFields)
+            o << "      <el-table-column prop=\"" << c->javaField << "\" label=\"" << c->colComment << "\" align=\"center\" />\n";
+        o << "      <el-table-column label=\"操作\" align=\"center\" class-name=\"small-padding fixed-width\">\n";
+        o << "        <template slot-scope=\"scope\">\n";
+        o << "          <el-button size=\"mini\" type=\"text\" icon=\"el-icon-edit\" v-hasPermi=\"['" << perm << ":edit']\" @click=\"handleUpdate(scope.row)\">修改</el-button>\n";
+        o << "          <el-button size=\"mini\" type=\"text\" icon=\"el-icon-delete\" v-hasPermi=\"['" << perm << ":remove']\" @click=\"handleDelete(scope.row)\">删除</el-button>\n";
+        o << "        </template>\n";
+        o << "      </el-table-column>\n";
+        o << "    </el-table>\n";
+        o << "    <pagination v-show=\"total > 0\" :total=\"total\" :page.sync=\"queryParams.pageNum\" :limit.sync=\"queryParams.pageSize\" @pagination=\"getList\" />\n";
+        o << "    <el-dialog :title=\"title\" :visible.sync=\"open\" width=\"800px\" append-to-body>\n";
+        o << "      <el-form ref=\"form\" :model=\"form\" label-width=\"100px\">\n";
+        for (auto& c : t.columns) {
+            if (!c.isEdit || c.isPk) continue;
+            o << "        <el-form-item label=\"" << c.colComment << "\" prop=\"" << c.javaField << "\"><el-input v-model=\"form." << c.javaField << "\" /></el-form-item>\n";
+        }
+        o << "      </el-form>\n";
+        o << "      <el-divider content-position=\"left\">" << t.subTableName << " 明细</el-divider>\n";
+        o << "      <el-table :data=\"subList\">\n";
+        for (auto& c : subCols) if (!c.isPk && c.colName != t.subTableFkName)
+            o << "        <el-table-column prop=\"" << c.javaField << "\" label=\"" << c.colComment << "\" align=\"center\" />\n";
+        o << "        <el-table-column label=\"操作\" align=\"center\" width=\"120\">\n";
+        o << "          <template slot-scope=\"scope\"><el-button size=\"mini\" type=\"text\" icon=\"el-icon-delete\" @click=\"subList.splice(scope.$index, 1)\">删除</el-button></template>\n";
+        o << "        </el-table-column>\n";
+        o << "      </el-table>\n";
+        o << "      <el-button type=\"primary\" plain icon=\"el-icon-plus\" size=\"mini\" @click=\"addSubRow\">添加明细</el-button>\n";
+        o << "      <div slot=\"footer\" class=\"dialog-footer\">\n";
+        o << "        <el-button type=\"primary\" @click=\"submitForm\">确 定</el-button>\n";
+        o << "        <el-button @click=\"cancel\">取 消</el-button>\n";
+        o << "      </div>\n";
+        o << "    </el-dialog>\n  </div>\n</template>\n\n";
+
+        o << "<script>\n";
+        o << "import { list" << Cls << ", get" << Cls << ", add" << Cls << ", update" << Cls << ", del" << Cls << " } from '@/api/" << t.moduleName << "/" << t.businessName << "'\n\n";
+        o << "export default {\n  name: '" << Cls << "',\n";
+        o << "  data() { return { loading: false, total: 0, list: [], open: false, title: '', form: {}, subList: [], queryParams: { pageNum: 1, pageSize: 10 } } },\n";
+        o << "  created() { this.getList() },\n";
+        o << "  methods: {\n";
+        o << "    getList() { this.loading = true; list" << Cls << "(this.queryParams).then(res => { this.list = res.rows; this.total = res.total; this.loading = false }) },\n";
+        o << "    cancel() { this.open = false; this.reset() },\n";
+        o << "    reset() { this.form = {}; this.subList = []; this.$refs.form && this.$refs.form.resetFields() },\n";
+        o << "    handleUpdate(row) { this.reset(); get" << Cls << "(row." << pk << ").then(res => { this.form = res.data; this.subList = res.data.subList || []; this.open = true; this.title = '修改" << t.tableComment << "' }) },\n";
+        o << "    addSubRow() { this.subList.push({ " << fkField << ": this.form." << pk << " }) },\n";
+        o << "    submitForm() { const data = { ...this.form, subList: this.subList }; const fn = this.form." << pk << " ? update" << Cls << " : add" << Cls << "; fn(data).then(() => { this.$modal.msgSuccess('操作成功'); this.open = false; this.getList() }) },\n";
+        o << "    handleDelete(row) { this.$modal.confirm('确认删除？').then(() => del" << Cls << "(row." << pk << ").then(() => { this.getList(); this.$modal.msgSuccess('删除成功') })) }\n";
+        o << "  }\n}\n</script>\n";
+        return o.str();
+    }
+
+    // ── 按表名加载列（主子表子表用）──────────────────────────────────
+    std::vector<ColInfo> loadColumns(const std::string& tableName) {
+        std::vector<ColInfo> cols;
+        if (tableName.empty()) return cols;
+        auto& db = DatabaseService::instance();
+        auto r = db.queryParams(
+            "SELECT column_name,data_type,"
+            "COALESCE(col_description((quote_ident('public')||'.'||quote_ident($1))::regclass,ordinal_position),'') "
+            "FROM information_schema.columns WHERE table_schema='public' AND table_name=$1 ORDER BY ordinal_position",
+            {tableName});
+        if (r.ok()) for (int i = 0; i < r.rows(); ++i) {
+            ColInfo c;
+            c.colName    = r.str(i, 0);
+            c.colType    = r.str(i, 1);
+            c.colComment = r.str(i, 2);
+            c.javaType   = pgTypeToJava(c.colType);
+            c.javaField  = toCamelCase(c.colName, false);
+            c.isPk       = (c.colName == "id" || c.colName == (tableName + "_id"));
+            c.isList     = true;
+            c.isEdit     = true;
+            cols.push_back(c);
+        }
+        return cols;
+    }
+
     // ── 辅助函数 ─────────────────────────────────────────────────────────────────
     static std::string toCamelCase(const std::string& s, bool upper) {
         std::string r; bool cap = upper;
@@ -1114,6 +1460,9 @@ private:
         j["className"]     = r.str(row,3); j["packageName"]  = r.str(row,4);
         j["moduleName"]    = r.str(row,5); j["businessName"] = r.str(row,6);
         j["functionName"]  = r.str(row,7); j["functionAuthor"]= r.str(row,8);
+        j["genType"]       = r.str(row,9);  j["genPath"]     = r.str(row,10);
+        j["subTableName"]  = r.str(row,11); j["subTableFkName"] = r.str(row,12);
+        j["options"]       = r.str(row,13); j["remark"]      = r.str(row,14);
         return j;
     }
     static Json::Value colRowToJson(const DatabaseService::QueryResult& r, int row) {

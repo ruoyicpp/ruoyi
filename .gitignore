@@ -44,3 +44,10 @@ im/
 src/im/
 commit-msg.txt
 *.sql
+
+# ── 构建产物 / 运行时数据 / 第三方大体积包 ────────────────────────────────────
+*.orig
+watchdog/watchdog
+nacos/nacos_db/
+nacos/nacos_db_backup/
+nacos/nacos-sdk-cpp-master/nacos-server-3.2.1/

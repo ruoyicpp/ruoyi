@@ -1,7 +1,9 @@
 #pragma once
 #include <drogon/HttpController.h>
 #include "../AjaxResult.h"
+#include "../PluginArtifactGuard.h"
 #include "../SecurityUtils.h"
+#include "../I18nService.h"
 #include "../../filters/PermFilter.h"
 #include "../../services/StorageService.h"
 #include <filesystem>
@@ -18,7 +20,15 @@ public:
         ADD_METHOD_TO(CommonCtrl::download,   "/common/download", drogon::Get,    "JwtAuthFilter");
         ADD_METHOD_TO(CommonCtrl::fileList,   "/common/files",    drogon::Get,    "JwtAuthFilter");
         ADD_METHOD_TO(CommonCtrl::fileDelete, "/common/file",     drogon::Delete, "JwtAuthFilter");
+        ADD_METHOD_TO(CommonCtrl::i18n,       "/common/i18n",     drogon::Get);
     METHOD_LIST_END
+
+    // GET /common/i18n?lang=en-US  → 返回该语言完整消息包（公开，登录页可用）
+    void i18n(const drogon::HttpRequestPtr &req,
+              std::function<void(const drogon::HttpResponsePtr &)> &&cb) {
+        std::string lang = I18nService::instance().detectLang(req);
+        RESP_OK(cb, I18nService::instance().bundle(lang));
+    }
 
     void upload(const drogon::HttpRequestPtr &req, std::function<void(const drogon::HttpResponsePtr &)> &&cb) {
         drogon::MultiPartParser parser;
@@ -121,7 +131,7 @@ public:
             RESP_ERR(cb, "非法文件名"); return;
         }
         std::string filePath = "uploads/" + fileName;
-        if (!std::filesystem::exists(filePath)) { RESP_ERR(cb, "文件不存在"); return; }
+        if (!PluginArtifactGuard::allowedLocalFile(filePath, "uploads")) { RESP_ERR(cb, "文件不存在或不允许访问"); return; }
         std::ifstream ifs(filePath, std::ios::binary);
         if (!ifs) { RESP_ERR(cb, "文件读取失败"); return; }
         std::string content((std::istreambuf_iterator<char>(ifs)), {});

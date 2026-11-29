@@ -1,0 +1,11 @@
+{"id":"hello","version":"1.0.0","abi_version":"1","sdk_version":"1.2",
+ "schema_version":"0","requires":[],"tables":[],"shared_tables":[],"shared_tables_provide":[],
+ "database":{"required":false},
+ "ops_interface":{"load":1,"start":1,"stop":1,"unload":1,"is_ready":1,"get_limits":1,"reload":1},
+ "resources":{"memory_mb":512,"cpu_seconds":55,"db_pool_size":0,"table_count":0,"qps":50,"max_body_mb":8},
+ "reloadable_keys":["qps"],
+ "routes":[
+  {"method":"GET","path":"/greet","auth":"permission","perm":"plugin:hello:use","qps":50},
+  {"method":"POST","path":"/echo","auth":"permission","perm":"plugin:hello:use","qps":50},
+  {"method":"GET","path":"/admin","auth":"permission","perm":"plugin:hello:admin","qps":50},
+  {"method":"POST","path":"/stress","auth":"permission","perm":"plugin:hello:use","qps":50}]}

@@ -37,6 +37,7 @@
 #include <trantor/utils/Logger.h>
 #include "SsoTicketStore.h"
 #include "../common/JwtUtils.h"
+#include "../common/SecurityUtils.h"
 #include "../common/TokenCache.h"
 #include "../common/LoginUser.h"
 
@@ -269,7 +270,13 @@ private:
         lu.deptId   = deptId;
         lu.token    = uuid;
         lu.loginTime = std::time(nullptr) * 1000;
-        TokenCache::instance().set(uuid, lu);
+        lu.expireTime = lu.loginTime +
+            (long long)JwtUtils::config().expireMinutes * 60 * 1000;
+        // key 必须带 LOGIN_TOKEN_KEY 前缀：getLoginUser 走
+        // getTokenKey(uuid) 查询，裸 uuid 写入永远 miss -> userinfo 401
+        TokenCache::instance().set(
+            SecurityUtils::getTokenKey(uuid), lu,
+            JwtUtils::config().expireMinutes);
 
         // refresh_token：一次性票据，轮换制
         std::string rt = drogon::utils::getUuid() + drogon::utils::getUuid();

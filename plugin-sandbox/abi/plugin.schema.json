@@ -1,0 +1,52 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "ruoyi-cpp/plugin-manifest",
+  "version": 1,
+  "title": "ruoyi-cpp 插件安装包 manifest.json 模式（契约 G 系列，阶段 5 安装门禁使用）",
+  "type": "object",
+  "required": ["id", "name", "abi_version", "resources", "package_integrity"],
+  "properties": {
+    "package_integrity": {
+      "type": "object", "required": ["version", "algorithm", "files"], "additionalProperties": false,
+      "properties": {
+        "version": { "const": 1 }, "algorithm": { "const": "sha256" },
+        "files": {
+          "type": "object", "minProperties": 1, "maxProperties": 2,
+          "propertyNames": { "pattern": "^([a-z][a-z0-9_-]{1,31}\\.so|schema\\.json)$" },
+          "additionalProperties": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        }
+      }
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{1,31}$",
+      "description": "插件唯一 ID，表前缀 plugin_{id}_* 与数据目录 /opt/ruoyi/data/{id}/ 均取自该值（INV05 / S04）"
+    },
+    "name": { "type": "string", "maxLength": 64 },
+    "abi_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "必须等于 plugin_abi.h 的 ABI_VERSION，否则安装门禁 G3 拒绝（5003）"
+    },
+    "requires": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "依赖的其他插件 ID；拓扑排序检环，存在环拒绝（G02 / 5002）"
+    },
+    "resources": {
+      "type": "object",
+      "required": ["max_memory_mb", "max_cpu_seconds"],
+      "properties": {
+        "max_memory_mb": { "type": "integer", "maximum": 512, "description": "G04：≤512MB，超额 5004" },
+        "max_cpu_seconds": { "type": "integer", "maximum": 60, "description": "G04：≤60s，超额 5004" },
+        "pool_size": { "type": "integer", "maximum": 2, "default": 2, "description": "G04 / Z13：单插件从库连接上限 2" },
+        "table_count": { "type": "integer", "maximum": 8, "default": 8, "description": "G04：表数量 ≤8" }
+      }
+    },
+    "shared_tables": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^plugin_shared_" },
+      "description": "Z11：访问 plugin_shared_* 共享表必须在此声明授权"
+    }
+  }
+}

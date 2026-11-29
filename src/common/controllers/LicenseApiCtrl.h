@@ -109,6 +109,7 @@ public:
   <label>宽限期（天） <input id="fGrace" type="number" value="7"></label>
   <label>客户端硬件指纹 fp_hash（可选；留空则首次 verify 时自动绑定）<input id="fFpHash"></label>
   <label>客户端硬件指纹 fp_primary（可选） <input id="fFpPrimary"></label>
+  <label>验证服务端地址（留空按当前访问地址推导；签进 lic，客户端远程验证目标） <input id="fServer" placeholder="https://www.nulk.cn"></label>
   <div class="row"><button onclick="close_('mIssue')">取消</button><button class="primary" onclick="doIssue()">签发</button></div>
 </div></div>
 
@@ -170,7 +171,8 @@ async function doIssue() {
     features: document.getElementById('fFeatures').value.trim() || 'FULL',
     grace_days: parseInt(document.getElementById('fGrace').value) || 7,
     fp_hash: document.getElementById('fFpHash').value.trim(),
-    fp_primary: document.getElementById('fFpPrimary').value.trim()
+    fp_primary: document.getElementById('fFpPrimary').value.trim(),
+    server: document.getElementById('fServer').value.trim()
   };
   if (!body.licensee) { alert('被授权方必填'); return; }
   const r = await fetch(API + '/issue', { method:'POST', headers:H, body: JSON.stringify(body) });
@@ -262,15 +264,27 @@ else load();
         if (expireDate.empty()) expireDate = "PERPETUAL";
         int daysLeft = (expireDate == "PERPETUAL") ? 99999 : _daysUntil(expireDate);
 
+        int maxU   = res.intVal(0, 6);
+        int grace  = res.intVal(0, 8);
+        std::string feats = res.str(0, 7).empty() ? "FULL" : res.str(0, 7);
+
         Json::Value r;
         r["code"]        = 0;
         r["licensee"]    = res.str(0, 2);
         r["expire_date"] = expireDate;
         r["days_left"]   = daysLeft;
-        r["max_users"]   = res.intVal(0, 6);
-        r["features"]    = res.str(0, 7).empty() ? "FULL" : res.str(0, 7);
-        r["grace_days"]  = res.intVal(0, 8);
+        r["max_users"]   = maxU;
+        r["features"]    = feats;
+        r["grace_days"]  = grace;
         r["message"]     = "";
+        // 响应签名：客户端用同一厂商密钥验签，伪造服务端无法产出。
+        // sig = HMAC("verify|0|key|fp_hash|nonce|ts|licensee|expire|max|features|grace")
+        std::string nonce = (*json).get("nonce", "").asString();
+        std::string ts    = (*json).get("ts", "").asString();
+        r["sig"] = LicenseManager::_hmacSign(
+            "verify|0|" + licKey + "|" + fpHash + "|" + nonce + "|" + ts
+            + "|" + res.str(0, 2) + "|" + expireDate + "|" + std::to_string(maxU)
+            + "|" + feats + "|" + std::to_string(grace));
         cb(drogon::HttpResponse::newHttpJsonResponse(r));
     }
 
@@ -284,14 +298,28 @@ else load();
         std::string fpHash = (*json).get("fp_hash", "").asString();
         if (licKey.empty()) { RESP_ERR(cb, "缺少 license_key"); return; }
 
-        bool ok = DatabaseService::instance().execParams(
-            "UPDATE sys_license SET last_heartbeat=NOW() "
-            "WHERE license_key=$1 AND fp_hash=$2 AND status=1",
+        // 先查状态：execParams 无 affected-rows 语义，
+        // status=0（已吊销）时 UPDATE 匹配 0 行仍返回 true，吊销会失效
+        auto chk = DatabaseService::instance().queryParams(
+            "SELECT status FROM sys_license "
+            "WHERE license_key=$1 AND fp_hash=$2 LIMIT 1",
             {licKey, fpHash});
+        bool ok = chk.ok() && chk.rows() > 0 && chk.intVal(0, 0) == 1;
+        if (ok)
+            DatabaseService::instance().execParams(
+                "UPDATE sys_license SET last_heartbeat=NOW() "
+                "WHERE license_key=$1", {licKey});
 
+        int code = ok ? 0 : 1;
         Json::Value r;
-        r["code"]    = ok ? 0 : 1;
+        r["code"]    = code;
         r["message"] = ok ? "ok" : "授权码无效";
+        // 响应签名：sig = HMAC("heartbeat|code|key|fp_hash|nonce|ts")
+        std::string nonce = (*json).get("nonce", "").asString();
+        std::string ts    = (*json).get("ts", "").asString();
+        r["sig"] = LicenseManager::_hmacSign(
+            "heartbeat|" + std::to_string(code)
+            + "|" + licKey + "|" + fpHash + "|" + nonce + "|" + ts);
         cb(drogon::HttpResponse::newHttpJsonResponse(r));
     }
 

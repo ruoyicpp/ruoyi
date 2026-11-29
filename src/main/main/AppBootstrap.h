@@ -98,14 +98,14 @@ std::string buildDbConnStr(const ConfigLoader& loader, int timeout = 5);
  *
  * 提供管理员令牌验证和认证响应生成功能。
  * 支持多种令牌来源：HTTP Header、Cookie、Query 参数。
- * 包含 localhost 白名单，便于开发环境调试。
+ * localhost 白名单默认关闭，需显式配置 security.allow_localhost_auth 才生效。
  */
 namespace AuthHelper {
     /**
      * @brief 验证管理员令牌
      *
      * 令牌来源优先级：Authorization Header → Cookie(Admin-Token) → query(token)。
-     * 令牌无效时检查请求来源 IP 是否在 localhost 白名单中。
+     * 令牌无效时，仅当 security.allow_localhost_auth 开启才检查 localhost 白名单。
      */
     inline bool verifyAdminToken(const drogon::HttpRequestPtr& req) {
         auto token = SecurityUtils::getToken(req);
@@ -138,7 +138,8 @@ namespace AuthHelper {
             } catch (...) {}
         }
 
-        // localhost 白名单（开发环境）
+        // localhost 白名单（仅显式开启 security.allow_localhost_auth 时生效）
+        if (!SecurityUtils::allowLocalhostAuth()) return false;
         const auto& peer = req->getPeerAddr().toIp();
         return (peer == "127.0.0.1" || peer == "::1" || peer == "0.0.0.0");
     }

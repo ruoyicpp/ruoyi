@@ -202,6 +202,12 @@ static inline std::string _signSrc(const LicenseInfo& info) {
        << "max_users=" << info.maxUsers    << "\n"
        << "features="  << info.features    << "\n"
        << "grace_days="<< info.graceDays   << "\n";
+    // v2：远程字段入签——防篡改 server= 指向伪造验证端。
+    // 仅非空才写入，无远程信息的纯离线 lic 格式不变。
+    if (!info.licenseKey.empty())
+        ss << "license_key=" << info.licenseKey << "\n";
+    if (!info.server.empty())
+        ss << "server="      << info.server     << "\n";
     return ss.str();
 }
 
@@ -236,7 +242,8 @@ static inline LicenseInfo parse(const std::string& content) {
 
     std::istringstream iss(content);
     std::string line;
-    std::string body; // 重构签名原文
+    std::string body;       // 重构签名原文
+    bool        sigSeen = false; // sig= 行之后的 key/server 属旧格式扩展，不入签
     while (std::getline(iss, line)) {
         // 去掉行尾 \r
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -250,10 +257,11 @@ static inline LicenseInfo parse(const std::string& content) {
         else if (line.rfind("max_users=", 0) == 0) { try { info.maxUsers = std::stoi(getVal(line)); } catch (...) {} body += line + "\n"; }
         else if (line.rfind("features=",  0) == 0) { info.features  = getVal(line); body += line + "\n"; }
         else if (line.rfind("grace_days=",0) == 0) { try { info.graceDays= std::stoi(getVal(line)); } catch (...) {} body += line + "\n"; }
-        else if (line.rfind("sig=",       0) == 0) { info.signature = getVal(line); }
-        // 远程验证扩展字段：不进 body（不影响 HMAC 签名，服务端 fp 绑定防换 key）
-        else if (line.rfind("license_key=",0)==0)  { info.licenseKey = getVal(line); }
-        else if (line.rfind("server=",    0) == 0) { info.server     = getVal(line); }
+        else if (line.rfind("sig=",       0) == 0) { info.signature = getVal(line); sigSeen = true; }
+        // license_key/server：sig 之前 = v2 入签字段（进 body）；
+        // sig 之后 = 旧格式扩展字段（不进 body，向后兼容）
+        else if (line.rfind("license_key=",0)==0)  { info.licenseKey = getVal(line); if (!sigSeen) body += line + "\n"; }
+        else if (line.rfind("server=",    0) == 0) { info.server     = getVal(line); if (!sigSeen) body += line + "\n"; }
     }
 
     if (info.licensee.empty() || info.fpHash.empty() || info.signature.empty())
@@ -318,7 +326,7 @@ struct RemoteCfg {
     bool        enabled     = false;   // license.remote.enabled 或 lic.server 非空即启用
     std::string url;                   // 服务端 base URL（无 license_key 时的兜底地址）
     int         intervalSec = 3600;    // 心跳/复检间隔（秒）
-    int         offlineDays = 7;       // 远程不可达时最大离线宽限天数
+    int         offlineDays = 7;       // 首次启动必须远程通过；之后不可达走 N 天宽限
     int         timeoutMs   = 5000;
 };
 
@@ -549,8 +557,10 @@ static inline Status remoteVerify(const LicenseInfo& lic) {
     if (!lic.server.empty())     base = lic.server;
     else if (cfg.enabled)        base = cfg.url;
     if (base.empty() || lic.licenseKey.empty()) {
-        // 无远程地址 / 老 .lic 无授权码 → 纯离线模式
-        return lic.status;
+        // 严格模式：lic 不带远程字段 = 无法远程验证 = 拒绝
+        std::cout << "[License] lic 缺少 server/license_key，"
+                     "必须远程验证，拒绝启动\n";
+        return Status::REMOTE_FAIL;
     }
 
     std::string baseUrl = base;
@@ -561,6 +571,11 @@ static inline Status remoteVerify(const LicenseInfo& lic) {
     req["license_key"] = lic.licenseKey;
     req["fp_hash"]     = lic.fpHash;
     req["fp_primary"]  = lic.fpPrimary;
+    // nonce 挑战：服务端须把 nonce 签进响应，防重放 + 证明持密钥
+    std::string nonce = HardwareFingerprint::generateSalt();
+    std::string ts    = std::to_string((long long)std::time(nullptr));
+    req["nonce"] = nonce;
+    req["ts"]    = ts;
     Json::StreamWriterBuilder wb;
     std::string bodyStr = Json::writeString(wb, req);
 
@@ -571,22 +586,44 @@ static inline Status remoteVerify(const LicenseInfo& lic) {
         std::istringstream is(resp);
         if (Json::parseFromStream(rb, is, &j, &e)) {
             int code = j.get("code", -1).asInt();
-            if (code == 0) {
-                _writePing(lic.fpHash);
-                return lic.status;   // 远程确认有效，保留本地判定的状态
+            if (code != 0)
+                return Status::REVOKED;  // 服务端明确拒绝（无效/禁用/指纹不符）
+            // 防伪造服务端：code==0 必须带合法响应签名（签发端用同一密钥签）
+            std::string sigBody = "verify|0|" + lic.licenseKey + "|" + lic.fpHash
+                                + "|" + nonce + "|" + ts
+                                + "|" + j.get("licensee",   "").asString()
+                                + "|" + j.get("expire_date","").asString()
+                                + "|" + std::to_string(j.get("max_users", 0).asInt())
+                                + "|" + j.get("features",   "").asString()
+                                + "|" + std::to_string(j.get("grace_days",0).asInt());
+            if (_hmacSign(sigBody) != j.get("sig", "").asString()) {
+                std::cout << "[License] 远程响应验签失败（疑似伪造服务端）\n";
+                return Status::REVOKED;
             }
-            return Status::REVOKED;  // 服务端明确拒绝（无效/禁用/指纹不符）
+            // 权威字段与本地 lic 比对：不一致 = 本地 lic 被篡改或服务端记录已改
+            if (j.get("licensee","").asString()    != lic.licensee   ||
+                j.get("expire_date","").asString() != lic.expireDate ||
+                j.get("features","").asString()    != lic.features   ||
+                j.get("max_users",-1).asInt()      != lic.maxUsers   ||
+                j.get("grace_days",-1).asInt()     != lic.graceDays) {
+                std::cout << "[License] 服务端授权字段与本地 lic 不一致\n";
+                return Status::REVOKED;
+            }
+            _writePing(lic.fpHash);
+            return lic.status;   // 远程确认有效，保留本地判定的状态
         }
     }
 
-    // 网络不可达或响应异常 → 离线宽限判定
+    // 网络不可达 → offlineDays>0 才走离线宽限（严格模式直接拒绝）
     long long age = _readPingAge(lic.fpHash);
-    if (age >= 0 && age <= (long long)cfg.offlineDays * 86400) {
+    if (cfg.offlineDays > 0 && age >= 0 &&
+        age <= (long long)cfg.offlineDays * 86400) {
         std::cout << "[License] 远程验证不可达，离线宽限期内放行"
                      "（距上次验证 " << (age / 3600) << " 小时，上限 "
                   << cfg.offlineDays << " 天）\n";
         return lic.status;
     }
+    std::cout << "[License] 远程验证不可达: " << verifyUrl << "\n";
     return Status::REMOTE_FAIL;
 }
 
@@ -605,6 +642,10 @@ static inline bool remoteHeartbeat(const LicenseInfo& lic) {
     Json::Value req;
     req["license_key"] = lic.licenseKey;
     req["fp_hash"]     = lic.fpHash;
+    std::string nonce = HardwareFingerprint::generateSalt();
+    std::string ts    = std::to_string((long long)std::time(nullptr));
+    req["nonce"] = nonce;
+    req["ts"]    = ts;
     Json::StreamWriterBuilder wb;
     std::string bodyStr = Json::writeString(wb, req);
 
@@ -615,11 +656,17 @@ static inline bool remoteHeartbeat(const LicenseInfo& lic) {
     Json::CharReaderBuilder rb; std::string e;
     std::istringstream is(resp);
     if (!Json::parseFromStream(rb, is, &j, &e)) return true;
-    if (j.get("code", -1).asInt() == 0) {
-        _writePing(lic.fpHash);
-        return true;
+    if (j.get("code", -1).asInt() != 0)
+        return false;   // 服务端明确拒绝 → 吊销生效
+    // code==0 须带响应签名，防伪造服务端无限期放行
+    std::string sigBody = "heartbeat|0|" + lic.licenseKey + "|" + lic.fpHash
+                        + "|" + nonce + "|" + ts;
+    if (_hmacSign(sigBody) != j.get("sig", "").asString()) {
+        std::cout << "[License] 心跳响应验签失败（疑似伪造服务端）\n";
+        return false;
     }
-    return false;   // 服务端明确拒绝 → 吊销生效
+    _writePing(lic.fpHash);
+    return true;
 }
 
 // ─── 生成 license.lic 内容（厂商侧工具使用）────────────────────────────
@@ -642,15 +689,14 @@ static inline std::string generate(
     info.maxUsers  = maxUsers;
     info.features  = features;
     info.graceDays = graceDays;
+    info.licenseKey = licenseKey;   // v2：远程字段进 _signSrc 一并签名
+    info.server     = server;
 
     std::string body = _signSrc(info);
     info.signature   = _hmacSign(body);
 
-    std::string out = body + "sig=" + info.signature + "\n";
-    // 远程验证扩展字段放 sig 之后（不签名，服务端 fp 绑定防换 key）
-    if (!licenseKey.empty()) out += "license_key=" + licenseKey + "\n";
-    if (!server.empty())     out += "server="      + server     + "\n";
-    return out;
+    // license_key/server 位于 sig 之前（_signSrc 内），篡改即验签失败
+    return body + "sig=" + info.signature + "\n";
 }
 
 // ─── 启动校验 ────────────────────────────────────────────────────────────

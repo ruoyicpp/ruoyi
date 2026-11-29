@@ -42,6 +42,7 @@
 #include "SysPasswordService.h"
 #include "SysConfigService.h"
 #include "TokenService.h"
+#include "../../captcha/CaptchaClient.h"
 
 /**
  * @class SysLoginService
@@ -110,7 +111,7 @@ public:
         auto& db = DatabaseService::instance();
         auto res = db.queryParams(
             "SELECT user_id, dept_id, user_name, nick_name, password, "
-            "status, del_flag, email, phonenumber, avatar "
+            "status, del_flag, email, phonenumber, avatar, COALESCE(tenant_id,0) "
             "FROM sys_user WHERE user_name=$1 AND del_flag='0' LIMIT 1",
             {username});
 
@@ -149,6 +150,7 @@ public:
         LoginUser user;
         user.userId   = res.longVal(0, 0);   // user_id
         user.deptId   = res.longVal(0, 1);   // dept_id
+        user.tenantId = res.longVal(0, 10);  // tenant_id
         user.userName = username;
         user.password = encodedPwd;
 
@@ -185,6 +187,15 @@ private:
             MemCache::instance().remove("bhc:" + code);   // 一次性核销
             if (!tk) throw std::runtime_error("行为验证票据无效或已过期，请重新验证");
             return;
+        }
+
+        // 严格模式：行为验证码开启时只认票据，拒绝 GIF 路径（防脚本绕过滑块改走 OCR）
+        // 默认 false：兼容官方原版前端
+        if (SysConfigService::instance().selectConfigByKey("sys.captcha.behavioral.strict") == "true") {
+            auto& cc = CaptchaClient::instance();
+            cc.syncFromDb();
+            if (cc.isEnabled())
+                throw std::runtime_error("请完成行为验证");
         }
 
         auto cacheKey = Constants::CAPTCHA_CODE_KEY + uuid;

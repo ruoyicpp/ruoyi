@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "enabled": true,
+  "state_dir": "/var/lib/ruoyi/plugin-database",
+  "sources": {
+    "plugin_pg": {"type":"postgresql","host":"127.0.0.1","port":5432,"database":"ruoyi_plugin","user":"plugin_{id}","password_env":"PLUGIN_RUNTIME_PASSWORD","admin_user":"plugin_installer","admin_password_env":"PLUGIN_INSTALLER_PASSWORD"},
+    "plugin_mysql": {"type":"mysql","host":"127.0.0.1","port":3306,"database":"plugin_{id}","user":"plugin_{id}","password_env":"PLUGIN_RUNTIME_PASSWORD","admin_user":"plugin_installer","admin_password_env":"PLUGIN_INSTALLER_PASSWORD"},
+    "plugin_mongo": {"type":"mongodb","host":"127.0.0.1","port":27017,"database":"plugin_{id}","user":"plugin_{id}","password_env":"PLUGIN_RUNTIME_PASSWORD","admin_user":"plugin_installer","admin_password_env":"PLUGIN_INSTALLER_PASSWORD"}
+  },
+  "defaults": {"postgresql":"plugin_pg","mysql":"plugin_mysql","mongodb":"plugin_mongo"},
+  "plugins": {
+    "device": {"operations":["query","execute","begin","commit","rollback"]},
+    "report": {"operations":["find","insert"],"collections":["plugin_report_events"]},
+    "hello": {"operations":["query"]}
+  }
+}

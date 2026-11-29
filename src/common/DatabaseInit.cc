@@ -30,6 +30,7 @@ std::vector<std::string> DatabaseInit::getCreateTableSqls() {
         R"(CREATE TABLE IF NOT EXISTS sys_user (
             user_id     BIGSERIAL    PRIMARY KEY,
             dept_id     BIGINT,
+            tenant_id   BIGINT       NOT NULL DEFAULT 1,
             user_name   VARCHAR(30)  NOT NULL DEFAULT '',
             nick_name   VARCHAR(30)  NOT NULL DEFAULT '',
             user_type   VARCHAR(2)   NOT NULL DEFAULT '00',
@@ -52,6 +53,24 @@ std::vector<std::string> DatabaseInit::getCreateTableSqls() {
         R"(DO $$ BEGIN
             ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS user_type VARCHAR(2) NOT NULL DEFAULT '00';
         EXCEPTION WHEN others THEN NULL; END $$)",
+        // 添加 tenant_id 列（多租户，旧表迁移，默认租户 1）
+        R"(DO $$ BEGIN
+            ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS tenant_id BIGINT NOT NULL DEFAULT 1;
+        EXCEPTION WHEN others THEN NULL; END $$)",
+
+        // -------------------------------------------------------
+        // sys_tenant 租户表（多租户）
+        // -------------------------------------------------------
+        R"(CREATE TABLE IF NOT EXISTS sys_tenant (
+            tenant_id     BIGSERIAL    PRIMARY KEY,
+            tenant_name   VARCHAR(64)  NOT NULL DEFAULT '',
+            contact_name  VARCHAR(64)  NOT NULL DEFAULT '',
+            contact_phone VARCHAR(20)  NOT NULL DEFAULT '',
+            status        CHAR(1)      NOT NULL DEFAULT '0',
+            expire_time   TIMESTAMP,
+            remark        VARCHAR(500) NOT NULL DEFAULT '',
+            create_time   TIMESTAMP    DEFAULT CURRENT_TIMESTAMP
+        ))",
 
         // -------------------------------------------------------
         // sys_role 角色表
@@ -978,7 +997,7 @@ static std::vector<std::string> cfgOverrideSqls() {
         {50, "日志保留-登录日志天数",  "log.retention.login_log_days",     "示例: 180"},
         {51, "日志保留-本地日志天数",  "log.retention.local_log_days",     "示例: 30"},
         {52, "慢查询-WARN阈值ms",    "database.slow_query_warn_ms",      "示例: 200"},
-        {53, "行为验证码-服务地址",   "captcha.behavioral.server_addr",   "示例: 127.0.0.1:18090"},
+        {53, "行为验证码-服务地址",   "captcha.behavioral.server_addr",   "示例: 127.0.0.1:18090；填 native=纯本地出图不连 captcha-server（无3s超时等待），留空=跟随文件"},
         {54, "可信代理-名单",         "security.trusted_proxies",          "JSON数组，示例: [\"127.0.0.1\",\"10.0.0.0/8\"]，部署在nginx后必填"},
         {55, "嵌入式Nginx-开关",      "nginx_embedded.enabled",            "填 true 或 false；启用需 RUOYI_USE_NGINX=ON 编译且 nginx/ 目录+SSL证书就绪，80/443端口需root"},
         {56, "日志索引-开关",         "log.manticore.enabled",             "填 true 或 false；需 Manticore searchd 运行中"},
@@ -1500,12 +1519,48 @@ std::vector<std::string> DatabaseInit::getInitDataSqls() {
         R"(INSERT INTO sys_config (config_id,config_name,config_key,config_value,config_type,create_by,create_time,remark)
            VALUES (24,'随机视频-API地址','sys.video.api','https://api.pearktrue.cn/api/video/','N','admin',NOW(),'随机视频外部API，需返回JSON含url/src/data字段')
            ON CONFLICT (config_key) DO NOTHING)",
-        R"(INSERT INTO sys_config (config_id,config_name,config_key,config_value,config_type,create_by,create_time,remark)
-           VALUES (25,'行为验证码-功能开关','sys.captcha.behavioral.enabled','','N','admin',NOW(),'true=启用滑块/旋转行为验证码（需captcha-server），false=强制关闭；留空=跟随config.json的captcha.behavioral.enabled')
+        // 不写死 config_id：老库自增 id 可能已占用，主键冲突会让 INSERT 静默失败；仅靠 config_key 去重
+        // 先把序列推到当前最大 id，防 nextval 撞号（SQLite 转换会自动跳过 setval）
+        "SELECT setval('sys_config_config_id_seq', GREATEST((SELECT COALESCE(MAX(config_id),1) FROM sys_config), 1))",
+        R"(INSERT INTO sys_config (config_name,config_key,config_value,config_type,create_by,create_time,remark)
+           VALUES ('行为验证码-功能开关','sys.captcha.behavioral.enabled','','N','admin',NOW(),'true=启用滑块/旋转行为验证码，false=强制关闭；留空=跟随config.json。出图默认走本地原生实现；server_addr 填 native 跳过外部服务探测')
            ON CONFLICT (config_key) DO NOTHING)",
-        R"(INSERT INTO sys_config (config_id,config_name,config_key,config_value,config_type,create_by,create_time,remark)
-           VALUES (26,'行为验证码-类型','sys.captcha.behavioral.type','slide','N','admin',NOW(),'slide=滑块拼图，rotate=旋转角度；仅行为验证码启用时生效')
+        R"(INSERT INTO sys_config (config_name,config_key,config_value,config_type,create_by,create_time,remark)
+           VALUES ('行为验证码-类型','sys.captcha.behavioral.type','slide','N','admin',NOW(),'slide=滑块拼图，rotate=旋转角度，click=文字点选，random=每次随机；均校验拖动/点击轨迹')
            ON CONFLICT (config_key) DO NOTHING)",
+        R"(INSERT INTO sys_config (config_name,config_key,config_value,config_type,create_by,create_time,remark)
+           VALUES ('行为验证码-无感验证','sys.captcha.behavioral.invisible','false','N','admin',NOW(),'true=先按鼠标/键盘行为评分，达标免挑战直接登录，不达标再弹验证码；同IP 10分钟最多5次免挑战')
+           ON CONFLICT (config_key) DO NOTHING)",
+        R"(INSERT INTO sys_config (config_name,config_key,config_value,config_type,create_by,create_time,remark)
+           VALUES ('行为验证码-严格模式','sys.captcha.behavioral.strict','false','N','admin',NOW(),'true=行为验证码开启时拒绝传统GIF验证码（防绕过，官方原版前端将无法登录）；false=两者都接受（兼容官方前端）')
+           ON CONFLICT (config_key) DO NOTHING)",
+        R"(INSERT INTO sys_config (config_name,config_key,config_value,config_type,create_by,create_time,remark)
+           VALUES ('行为验证码-无感阈值','sys.captcha.behavioral.invisible_score','70','N','admin',NOW(),'0~100，行为评分≥该值免挑战；越高越严格，建议 60~85')
+           ON CONFLICT (config_key) DO NOTHING)",
+        // 接口文档白名单（/swagger-ui、/api-docs、/v*/api-docs；默认关闭=完全开放）
+        R"(INSERT INTO sys_config (config_name,config_key,config_value,config_type,create_by,create_time,remark)
+           VALUES ('接口文档-白名单开关','sys.apidoc.enabled','false','N','admin',NOW(),'true=启用IP白名单限制接口文档访问，false=完全开放（默认）')
+           ON CONFLICT (config_key) DO NOTHING)",
+        R"(INSERT INTO sys_config (config_name,config_key,config_value,config_type,create_by,create_time,remark)
+           VALUES ('接口文档-IP白名单','sys.apidoc.allow_ips','127.0.0.1,::1','N','admin',NOW(),'允许访问接口文档的IP/CIDR，逗号分隔；示例: 127.0.0.1,::1,192.168.0.0/24')
+           ON CONFLICT (config_key) DO NOTHING)",
+        R"(INSERT INTO sys_config (config_name,config_key,config_value,config_type,create_by,create_time,remark)
+           VALUES ('接口文档-拒绝响应码','sys.apidoc.deny_404','true','N','admin',NOW(),'true=未授权返回404隐藏文档存在（默认），false=返回403')
+           ON CONFLICT (config_key) DO NOTHING)",
+        // 国际化 i18n（后端消息包 /common/i18n）
+        R"(INSERT INTO sys_config (config_name,config_key,config_value,config_type,create_by,create_time,remark)
+           VALUES ('国际化-功能开关','sys.i18n.enabled','true','N','admin',NOW(),'true=启用后端国际化（/common/i18n 返回语言包），false=关闭')
+           ON CONFLICT (config_key) DO NOTHING)",
+        R"(INSERT INTO sys_config (config_name,config_key,config_value,config_type,create_by,create_time,remark)
+           VALUES ('国际化-默认语言','sys.i18n.default_lang','zh-CN','N','admin',NOW(),'默认语言：zh-CN 或 en-US；请求可用 lang 参数或 Accept-Language 头覆盖')
+           ON CONFLICT (config_key) DO NOTHING)",
+        // 多租户（sys_tenant + sys_user.tenant_id）
+        R"(INSERT INTO sys_config (config_name,config_key,config_value,config_type,create_by,create_time,remark)
+           VALUES ('多租户-功能开关','sys.tenant.enabled','false','N','admin',NOW(),'true=启用租户硬隔离（业务表需含 tenant_id 列），false=关闭（默认）')
+           ON CONFLICT (config_key) DO NOTHING)",
+        R"(INSERT INTO sys_tenant (tenant_id,tenant_name,contact_name,contact_phone,status,remark,create_time)
+           VALUES (1,'默认租户','','','0','系统默认租户',NOW())
+           ON CONFLICT (tenant_id) DO NOTHING)",
 
 
         // =====================================================================

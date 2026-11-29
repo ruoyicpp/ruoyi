@@ -14,6 +14,7 @@
  */
 
 #include "AppBootstrap.h"
+#include "common/PluginArtifactGuard.h"
 
 namespace boot {
 
@@ -24,7 +25,7 @@ void registerBuiltinRoutes(AppContext& /*ctx*/) {
                           std::function<void(const drogon::HttpResponsePtr &)> &&cb,
                           const std::string &dir, const std::string &file) {
         std::string filePath = "uploads/" + dir + "/" + file;
-        if (!std::filesystem::exists(filePath) || std::filesystem::is_directory(filePath)) {
+        if (!PluginArtifactGuard::allowedLocalFile(filePath, "uploads")) {
             auto resp = drogon::HttpResponse::newHttpResponse();
             resp->setStatusCode(drogon::k404NotFound);
             cb(resp);
@@ -231,7 +232,7 @@ next();
                     ok = (bool)TokenCache::instance().get(userKey);
                 } catch (...) {}
             }
-            if (!ok) {
+            if (!ok && SecurityUtils::allowLocalhostAuth()) {
                 const auto& peer = req->getPeerAddr().toIp();
                 ok = (peer == "127.0.0.1" || peer == "::1" || peer == "0.0.0.0");
             }

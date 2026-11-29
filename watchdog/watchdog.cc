@@ -4,12 +4,12 @@
 //   Linux:   g++ -std=c++17 -O2 -o watchdog watchdog.cc
 //
 // 用法：
-//   watchdog.exe [选项]
-//   watchdog.exe --config watchdog.ini      # 读配置文件
-//   watchdog.exe --exe ruoyi-cpp.exe --workdir . --args "--config config.json"
+//   watchdog [选项]
+//   watchdog --config watchdog.ini      # 读配置文件
+//   watchdog --exe ./ruoyi-cpp --workdir . --args "--config config.json"
 //
 // 配置文件 watchdog.ini（key=value，# 注释）：
-//   exe             = ruoyi-cpp.exe
+//   exe             = ./ruoyi-cpp
 //   workdir         = .
 //   args            = --config config.json
 //   restart_delay   = 3
@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -36,8 +37,11 @@
 #  include <cerrno>
 #  include <csignal>
 #  include <cstring>
+#  include <fcntl.h>
+#  include <sys/file.h>
 #  include <sys/wait.h>
 #  include <unistd.h>
+#  include <sys/types.h>
 #endif
 
 // ── 全局退出信号 ────────────────────────────────────────────────────────────
@@ -101,7 +105,11 @@ static void wlog(const std::string& tag, const std::string& msg,
 
 // ── 配置 ────────────────────────────────────────────────────────────────────
 struct Config {
+#ifdef _WIN32
     std::string exe            = "ruoyi-cpp.exe";
+#else
+    std::string exe            = "./ruoyi-cpp";
+#endif
     std::string workdir        = ".";
     std::string args;
     int         restartDelay   = 3;     // 秒
@@ -281,12 +289,22 @@ struct Process {
         while (std::chrono::steady_clock::now() < deadline) {
             int status;
             pid_t r = waitpid(pid, &status, WNOHANG);
-            if (r == pid) {
+            if (r == 0) {
+                // 子进程仍在运行，继续等待
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            } else if (r == pid) {
+                // 子进程已退出，回收资源
                 lastExit = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
                 pid = -1;
                 return true;
+            } else {
+                // waitpid出错（如ECHILD），进程不存在
+                if (errno == ECHILD) {
+                    pid = -1;
+                    return true;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
         return false;
     }
@@ -294,7 +312,32 @@ struct Process {
     int exitCode() { return lastExit; }
 
     void kill() {
-        if (pid > 0) ::kill(pid, SIGTERM);
+        if (pid > 0) {
+            ::kill(pid, SIGTERM);
+            // 给进程一点时间优雅退出
+            auto deadline = std::chrono::steady_clock::now()
+                            + std::chrono::milliseconds(500);
+            while (std::chrono::steady_clock::now() < deadline) {
+                int status;
+                pid_t r = waitpid(pid, &status, WNOHANG);
+                if (r == pid) {
+                    lastExit = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+                    pid = -1;
+                    return;
+                }
+                if (r < 0 && errno == ECHILD) {
+                    pid = -1;
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            // 强制杀死
+            ::kill(pid, SIGKILL);
+            // 等待进程退出
+            int status;
+            waitpid(pid, &status, 0);
+            pid = -1;
+        }
     }
 
     void close() { pid = -1; }
@@ -303,12 +346,22 @@ struct Process {
         if (pid < 0) return false;
         int status;
         pid_t r = waitpid(pid, &status, WNOHANG);
-        if (r == pid) {
+        if (r == 0) {
+            // 子进程仍在运行
+            return true;
+        } else if (r == pid) {
+            // 子进程已退出，回收资源
             lastExit = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
             pid = -1;
             return false;
+        } else {
+            // waitpid出错（如ECHILD，进程不存在），重置状态
+            if (errno == ECHILD) {
+                pid = -1;
+                return false;
+            }
+            return true;
         }
-        return true;
     }
 };
 
@@ -323,16 +376,32 @@ int main(int argc, char* argv[]) {
     {
         HANDLE h = CreateMutexA(nullptr, FALSE, "Local\\ruoyi-watchdog-singleton");
         if (h && GetLastError() == ERROR_ALREADY_EXISTS) {
-            std::cerr << "[watchdog] already running, exit." << std::endl;
+            std::cerr << "[watchdog] 已在运行（单实例锁冲突），本次启动退出。" << std::endl
+                      << "           如属残留进程：tasklist | findstr watchdog"
+                      << "  /  taskkill /F /IM ruoyi-watchdog.exe" << std::endl;
             return 0;
         }
         // 持有 h 直到进程退出，无需 CloseHandle
     }
     SetConsoleCtrlHandler(ctrlHandler, TRUE);
 #else
+    // 单实例锁：flock 防止多个 watchdog 同时运行（Windows 用 mutex，见上）
+    {
+        int fd = open(".watchdog.lock", O_CREAT | O_RDWR, 0644);
+        if (fd < 0 || flock(fd, LOCK_EX | LOCK_NB) != 0) {
+            std::cerr << "[watchdog] 已在运行（.watchdog.lock 被占用），本次启动退出。" << std::endl
+                      << "           如属残留进程：pgrep -af watchdog"
+                      << "  /  pkill -f watchdog" << std::endl;
+            if (fd >= 0) close(fd);
+            return 0;
+        }
+        // 持有 fd 直到进程退出，无需 close
+    }
     signal(SIGINT,  sigHandler);
     signal(SIGTERM, sigHandler);
     signal(SIGHUP,  sigHandler);
+    // 注意：不要设置 signal(SIGCHLD, SIG_IGN)
+    // 否则 waitpid() 不会阻塞，watchdog 会误判子进程已退出并疯狂重启
 #endif
 
     // 默认先尝试读 watchdog.ini
@@ -375,6 +444,13 @@ int main(int argc, char* argv[]) {
                 if (!proc.running()) {
                     if (restarts > 0)
                         wlog(tag, "进程退出，退出码=" + std::to_string(proc.exitCode()), "WARN");
+
+                    // 退出码 2 = 子进程报告已有主进程在运行（单实例冲突）。
+                    // 再拉起也只会立刻退出，watchdog 直接停止监控，避免死循环。
+                    if (restarts > 0 && proc.exitCode() == 2) {
+                        wlog(tag, "子进程报告已有实例在运行（退出码=2），watchdog 停止监控", "ERROR");
+                        break;
+                    }
 
                     if (cfg.maxRestarts > 0 && restarts >= cfg.maxRestarts) {
                         wlog(tag, "已达最大重启次数（" + std::to_string(cfg.maxRestarts) + "），停止监控");
@@ -433,5 +509,9 @@ int main(int argc, char* argv[]) {
 
     for (auto& t : threads) t.join();
     wlog("", "守护进程已退出。");
-    return 0;
+    // 立即退出：wlog 每条日志已 flush，跳过静态对象析构——
+    // g_logFile(ofstream) 的 close() 在 WSL 9P/DrvFs(/mnt/g) 等挂载上可能
+    // 阻塞，导致打完日志却退不出、必须 Ctrl+C。
+    std::cout.flush();
+    std::_Exit(0);
 }

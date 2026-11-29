@@ -61,6 +61,7 @@
 #include <unordered_map>
 #include <algorithm>
 #include "../../common/AjaxResult.h"
+#include "../../common/I18nService.h"
 #include "../../common/TokenCache.h"
 #include "../../common/SecurityUtils.h"
 #include "../../filters/PermFilter.h"
@@ -239,7 +240,7 @@ public:
                              << ip << " count=" << n;
                 }
             }
-            RESP_ERR(cb, e.what());
+            RESP_ERR(cb, TR(req, e.what()));
         }
     }
 
@@ -617,7 +618,7 @@ public:
             auto cached = MemCache::instance().getString(cacheKey);
             MemCache::instance().remove(cacheKey);
             if (!cached || *cached != code) {
-                RESP_ERR(cb, "验证码错误"); return;
+                RESP_ERR(cb, TR(req, "验证码错误")); return;
             }
         }
 
@@ -1045,7 +1046,11 @@ public:
         CaptchaClient::instance().syncFromDb();
         auto bcfg = CaptchaClient::instance().config();
         result["behavioralEnabled"] = bcfg.enabled;
-        if (bcfg.enabled) result["behavioralType"] = bcfg.type;
+        if (bcfg.enabled) {
+            result["behavioralType"] = bcfg.type;
+            result["behavioralInvisible"] =
+                SysConfigService::instance().selectConfigByKey("sys.captcha.behavioral.invisible") == "true";
+        }
         RESP_JSON(cb, result);
     }
 
@@ -1072,7 +1077,7 @@ private:
     // ===================== 验证码模式1：数字运算 =====================
     static void makeMathCaptcha(std::vector<RenderCmd>& cmds, std::string& answer) {
         int a = randInt(1, 10), b = randInt(1, 10);
-        int op = randInt(0, 2);
+        int op = randInt(0, 3);   // 0:+ 1:- 2:x 3:÷
         std::string expr;
         switch (op) {
             case 0: expr = std::to_string(a) + "+" + std::to_string(b) + "=?";
@@ -1080,9 +1085,12 @@ private:
             case 1: if (a < b) std::swap(a, b);
                     expr = std::to_string(a) + "-" + std::to_string(b) + "=?";
                     answer = std::to_string(a - b); break;
-            default: a = randInt(1,9); b = randInt(1,9);
-                     expr = std::to_string(a) + "x" + std::to_string(b) + "=?";
-                     answer = std::to_string(a * b); break;
+            case 2: a = randInt(1,9); b = randInt(1,9);
+                    expr = std::to_string(a) + "x" + std::to_string(b) + "=?";
+                    answer = std::to_string(a * b); break;
+            default: b = randInt(2,9); a = b * randInt(1,9);   // 保证整除
+                    expr = std::to_string(a) + "/" + std::to_string(b) + "=?";
+                    answer = std::to_string(a / b); break;
         }
         for (char c : expr) cmds.push_back(asciiCmd(c));
     }
@@ -1136,6 +1144,7 @@ private:
             {'7', {0x1F,0x01,0x02,0x04,0x08,0x08,0x08}},
             {'8', {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E}},
             {'9', {0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C}},
+            {'/', {0x01,0x02,0x02,0x04,0x08,0x08,0x10}},
             {'+', {0x00,0x04,0x04,0x1F,0x04,0x04,0x00}},
             {'-', {0x00,0x00,0x00,0x1F,0x00,0x00,0x00}},
             {'x', {0x00,0x11,0x0A,0x04,0x0A,0x11,0x00}},

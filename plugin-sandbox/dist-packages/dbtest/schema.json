@@ -1,0 +1,5 @@
+{"version":"1","backend":"postgresql",
+ "tables":[{"name":"plugin_dbtest_items",
+   "columns":[{"name":"id","type":"bigserial","primary_key":true},
+              {"name":"label","type":"text"}],
+   "indexes":[{"columns":["label"]}]}]}

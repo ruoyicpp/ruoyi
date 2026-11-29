@@ -88,6 +88,13 @@
 
 #include "main/main/AppBootstrap.h"
 
+#ifdef RUOYI_PLUGIN_SANDBOX
+// 插件沙箱静态库（plugin-sandbox/，契约 P01 单二进制多角色，仅 Linux）
+#include <cstring>
+#include "ruoyi_sandbox.h"
+#endif
+#include "pluginsandbox/PluginSandboxSetup.h"  // Drogon 侧接线（自守卫 RUOYI_PLUGIN_SANDBOX）
+
 /**
  * @brief RuoYi-C++ 应用程序主函数
  * 
@@ -168,6 +175,20 @@
  * @see LicenseManager - 许可证管理器
  */
 int main(int argc, char* argv[]) {
+#ifdef RUOYI_PLUGIN_SANDBOX
+    // ── 契约 P01（红线）：角色分派必须是 main 的第一行逻辑 ──────────────
+    // 本二进制被宿主以 __sandbox 参数 posix_spawn 时进入沙箱角色；
+    // 分派之前禁止执行任何宿主初始化（日志/崩溃处理/OpenSSL 都在其后）。
+    if (argc > 1 && std::strcmp(argv[1], "__sandbox") == 0) {
+        return ruoyi_sandbox::runSandbox();
+    }
+    // ruoyi-ctl 带外运维子命令（规范 §4 / W11）：必须在宿主初始化之前分派，
+    // 否则会被 watchdog 移交/单实例锁/配置加载阻塞或误伤运行中的宿主
+    if (argc > 2 && std::strcmp(argv[1], "ctl") == 0) {
+        return pluginsandbox::runCtl(argc - 2, argv + 2);
+    }
+#endif
+
     ColorLogger::install(); // 开启彩色控制台输出（Windows VT + trantor 拦截）
     // 最先安装崩溃日志捕获，确保任何时刻崩溃都有记录
     CrashHandler::install("./logs");
@@ -180,6 +201,12 @@ int main(int argc, char* argv[]) {
 // 单实例锁已移至 watchdog 检测之后（见 EarlyInit.cc），确保双击 exe 时始终能正确移交给 watchdog
 
     AppContext ctx;
+#ifdef RUOYI_PLUGIN_SANDBOX
+    // Covers startup failure, early returns and exceptions as well as normal exit.
+    struct PluginRuntimeCleanup {
+        ~PluginRuntimeCleanup() { pluginsandbox::shutdown(); }
+    } plugin_runtime_cleanup;
+#endif
 
     try {
         // 各阶段函数返回 std::optional<int>：
@@ -192,6 +219,11 @@ int main(int argc, char* argv[]) {
         // ── 配置阶段：--config、许可证、集群、schema、日志、Vault、缓存、安全 ──
         if (auto code = boot::configInit(argc, argv, ctx))  return *code;
 
+        // ── 插件沙箱：读 pluginSandbox 配置节，spawn 插件沙箱（仅 Linux）─────
+#ifdef RUOYI_PLUGIN_SANDBOX
+        pluginsandbox::init(ctx);
+#endif
+
         // ── HTTP 装配：CORS、前端托管、WAF、限流、错误处理、定时任务 ──────────
         if (auto code = boot::setupHttp(ctx))               return *code;
 
@@ -199,8 +231,15 @@ int main(int argc, char* argv[]) {
         boot::registerBuiltinRoutes(ctx);
         boot::registerCertRoutes(ctx);
 
+        // ── 插件沙箱：注册 /api/plugin/* 转发路由（仅 Linux）──────────────
+#ifdef RUOYI_PLUGIN_SANDBOX
+        pluginsandbox::registerRoutes(ctx);
+#endif
+
         // ── BeginningAdvice：DB 初始化、菜单 URL 校正、子进程启动 ──────────
         boot::registerStartupAdvice(ctx);
+
+        // Plugin permission registration runs inside StartupAdvice, after DatabaseInit.
 
         // ── 运行时服务：JobScheduler、HTTPS、ACME、TaskQueue、心跳 ─────────
         boot::startRuntimeServices(ctx);
@@ -208,15 +247,26 @@ int main(int argc, char* argv[]) {
         // ── 进入 drogon 事件循环（阻塞直至退出）────────────────────────────
         drogon::app().run();
 
+        // ── 插件沙箱收口：SIGHUP → 1s → SIGKILL（P06，仅 Linux）────────────
+#ifdef RUOYI_PLUGIN_SANDBOX
+        pluginsandbox::shutdown();
+#endif
+
         // ── 退出清理：心跳线程、TaskQueue、ACME、NginxEmbedded ─────────────
         boot::shutdownCleanup();
     } catch (const std::exception &e) {
+#ifdef RUOYI_PLUGIN_SANDBOX
+        pluginsandbox::shutdown();
+#endif
         std::cerr << "[致命错误] " << e.what() << std::endl;
         ELOG_FATAL("main", std::string("未捕获异常: ") + e.what());
         std::cout << "按回车键退出..." << std::endl;
         std::cin.get();
         return 1;
     } catch (...) {
+#ifdef RUOYI_PLUGIN_SANDBOX
+        pluginsandbox::shutdown();
+#endif
         std::cerr << "[致命错误] 未知异常" << std::endl;
         ELOG_FATAL("main", "未捕获未知异常");
         std::cout << "按回车键退出..." << std::endl;

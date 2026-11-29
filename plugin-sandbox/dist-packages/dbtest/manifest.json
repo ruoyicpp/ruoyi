@@ -1,0 +1,12 @@
+{"id":"dbtest","version":"1.0.0","abi_version":"1","sdk_version":"1.2",
+ "schema_version":"1","requires":[],"tables":["plugin_dbtest_items"],
+ "shared_tables":[],"shared_tables_provide":[],
+ "database":{"required":true,"type":"postgresql"},
+ "ops_interface":{"load":1,"start":1,"stop":1,"unload":1,"is_ready":1,"get_limits":1,"reload":1},
+ "resources":{"memory_mb":64,"cpu_seconds":10,"db_pool_size":1,"table_count":1,"qps":50,"max_body_mb":1},
+ "reloadable_keys":["qps"],
+ "routes":[
+  {"method":"GET","path":"/ping","auth":"public","qps":50},
+  {"method":"GET","path":"/query","auth":"public","qps":50},
+  {"method":"POST","path":"/insert","auth":"public","qps":50},
+  {"method":"POST","path":"/tx","auth":"public","qps":50}]}

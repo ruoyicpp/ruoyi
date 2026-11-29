@@ -1,4 +1,5 @@
 #include "PluginManager.h"
+#include "common/PluginArtifactGuard.h"
 #include <drogon/HttpAppFramework.h>
 #include <filesystem>
 #include <fstream>
@@ -459,9 +460,14 @@ bool PluginManager::getFrontendPath(const std::string& pluginName,
     auto it = plugins_.find(pluginName);
     if (it == plugins_.end()) return false;
 
-    fs::path p = fs::path(it->second->pluginDir) / "frontend" / relativePath;
-    if (!fs::exists(p) || !fs::is_regular_file(p)) return false;
-    outFilePath = p.string();
+    fs::path relative(relativePath);
+    if (relative.is_absolute() || relative.has_root_name() || relativePath.find('\\') != std::string::npos)
+        return false;
+    for (const auto& part : relative) if (part == "..") return false;
+    const fs::path frontend = fs::path(it->second->pluginDir) / "frontend";
+    const fs::path p = frontend / relative;
+    if (!PluginArtifactGuard::allowedLocalFile(p, frontend)) return false;
+    outFilePath = PluginArtifactGuard::canonical(p).string();
     return true;
 }
 

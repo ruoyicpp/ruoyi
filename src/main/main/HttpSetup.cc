@@ -459,11 +459,25 @@ std::optional<int> setupHttp(AppContext& ctx) {
                              (p.size() > 4 && p.compare(0, 4, "/ai/") == 0));
             bool isCertmgrPage = (p == "/certmanager" ||
                                   p.rfind("/certmanager/", 0) == 0);
-            if (!isAiPage && !isCertmgrPage) {
+            // /swagger-ui、/api-docs 文档页依赖 CDN 加载 swagger-ui-dist，放宽 CSP
+            bool isDocsPage = (p == "/swagger-ui" ||
+                               p.rfind("/swagger-ui/", 0) == 0 ||
+                               p == "/api-docs" ||
+                               p.rfind("/api-docs/", 0) == 0);
+            if (!isAiPage && !isCertmgrPage && !isDocsPage) {
                 resp->addHeader("X-Frame-Options", "SAMEORIGIN");
                 resp->addHeader("Content-Security-Policy",
                     "default-src 'self'; script-src 'self' 'unsafe-inline'; "
                     "style-src 'self' 'unsafe-inline'; img-src 'self' data:");
+            } else if (isDocsPage) {
+                resp->addHeader("X-Frame-Options", "SAMEORIGIN");
+                resp->addHeader("Content-Security-Policy",
+                    "default-src 'self'; "
+                    "script-src 'self' 'unsafe-inline' "
+                        "https://cdn.jsdelivr.net https://unpkg.com; "
+                    "style-src 'self' 'unsafe-inline' "
+                        "https://cdn.jsdelivr.net https://unpkg.com; "
+                    "img-src 'self' data:;");
             } else if (isCertmgrPage) {
                 // certmanager UI 依赖 tailwindcss/jsdelivr CDN，放宽 CSP
                 resp->addHeader("X-Frame-Options", "SAMEORIGIN");
@@ -501,6 +515,61 @@ std::optional<int> setupHttp(AppContext& ctx) {
                 }
             }
             accb();
+        });
+
+    // ── 接口文档访问白名单 ─────────────────────────────────────────────────
+    // 作用范围：/swagger-ui、/api-docs、/v2/api-docs、/v3/api-docs
+    //   （含 /dev-api、/prod-api 前缀变体 —— 用后缀匹配）
+    // 全部走 sys_config 表（管理后台 → 参数设置 添加键即可，免重启）：
+    //   sys.apidoc.enabled    "true"=启用白名单（默认未配置/false=完全开放）
+    //   sys.apidoc.allow_ips  IP/CIDR 白名单，逗号/分号分隔
+    //                         如 "127.0.0.1,::1,192.168.0.0/24"
+    //   sys.apidoc.deny_404   "true"=未授权回 404 隐藏文档存在（默认 true）
+    //                         "false"=回 403
+    // 注意：enabled=true 但白名单为空 → 全部拒绝（宁可锁死不误放行）
+    drogon::app().registerPreHandlingAdvice(
+        [](const drogon::HttpRequestPtr& req,
+           drogon::AdviceCallback&& acb,
+           drogon::AdviceChainCallback&& accb) {
+            const std::string& p = req->path();
+            // 后缀匹配覆盖 /dev-api、/prod-api 前缀变体及目录变体
+            bool isDoc = false;
+            for (const char* s : {"/swagger-ui", "/api-docs",
+                                  "/v2/api-docs", "/v3/api-docs"}) {
+                std::string suf = s;
+                if (p == suf || p.rfind(suf + "/", 0) == 0
+                    || (p.size() > suf.size()
+                        && p.compare(p.size() - suf.size(), suf.size(), suf) == 0)) {
+                    isDoc = true; break;
+                }
+            }
+            if (!isDoc) { accb(); return; }
+
+            auto& sc = SysConfigService::instance();
+            std::string ev = sc.selectConfigByKey("sys.apidoc.enabled");
+            bool enabled = (ev == "true" || ev == "1");
+            if (!enabled) { accb(); return; }
+
+            const std::string ip = IpUtils::getIpAddr(req);
+            std::string ips = sc.selectConfigByKey("sys.apidoc.allow_ips");
+            bool allowed = false;
+            if (!ips.empty()) {
+                CidrMatcher m; m.addRules(ips);
+                allowed = m.matches(ip);
+            }
+            if (allowed) { accb(); return; }
+
+            // 未授权：默认 404 隐藏文档存在，可配 403
+            std::string d4 = sc.selectConfigByKey("sys.apidoc.deny_404");
+            bool deny404 = (d4.empty() || d4 == "true" || d4 == "1");
+            Json::Value err;
+            err["code"] = deny404 ? 404 : 403;
+            err["msg"]  = deny404 ? "Not Found" : "Forbidden";
+            auto resp = drogon::HttpResponse::newHttpJsonResponse(err);
+            resp->setStatusCode(deny404 ? drogon::k404NotFound
+                                        : drogon::k403Forbidden);
+            LOG_WARN << "[ApiDoc] blocked ip=" << ip << " path=" << p;
+            acb(resp);
         });
 
     // ── 接口验证（公开接口 + server-to-server）────────────────────────────

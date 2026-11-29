@@ -44,6 +44,7 @@
 struct LoginUser {
     long        userId      = 0;
     long        deptId      = 0;
+    long        tenantId    = 0;   // 租户 ID（多租户隔离，0=未启用/默认租户）
     std::string userName;
     std::string password;   // 登录密码（仅在登录时传输，缓存中不持久化存储）
     std::string token;      // uuid 作为 Redis cache key
@@ -62,6 +63,7 @@ struct LoginUser {
         Json::Value j;
         j["userId"]        = (Json::Int64)userId;
         j["deptId"]        = (Json::Int64)deptId;
+        j["tenantId"]      = (Json::Int64)tenantId;
         j["userName"]      = userName;
         j["token"]         = token;
         j["loginTime"]     = (Json::Int64)loginTime;
@@ -88,6 +90,7 @@ struct LoginUser {
         LoginUser u;
         u.userId        = j["userId"].asInt64();
         u.deptId        = j["deptId"].asInt64();
+        u.tenantId      = j.get("tenantId", 0).asInt64();
         u.userName      = j["userName"].asString();
         u.token         = j["token"].asString();
         u.loginTime     = j["loginTime"].asInt64();

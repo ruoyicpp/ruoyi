@@ -54,23 +54,18 @@ std::optional<int> earlyInit(int argc, char* argv[], AppContext& ctx) {
     }
     auto& exePath = ctx.exePath;   // 保持与原代码一致的引用名
 
-    // ── watchdog 移交：直接双击 exe 时自动转交给同目录 watchdog ──────────
-    // watchdog 启动本进程时会追加 --launched-by-watchdog，没有该标记说明直接双击。
+    // ── 看门狗已独立为单独二进制（watchdog-rs/watchdog.cc → ruoyi-watchdog）──
+    // ruoyi-cpp 不再自动移交：由运维/systemd 显式启动 watchdog，watchdog 拉起
+    // 本进程时追加 --launched-by-watchdog（仅作标记，宿主不依赖它做行为分支）。
     {
         bool fromWatchdog = false;
         for (int i = 1; i < argc; ++i)
             if (std::string(argv[i]) == "--launched-by-watchdog")
                 { fromWatchdog = true; break; }
+        (void)fromWatchdog;
 
-        // Orchestrator fork 的 worker 不应再移交 watchdog，否则每个 worker
-        // 都会启动一个 watchdog → 新 ruoyi-cpp → 进入 orchestrator → 再 fork
-        // worker → 无限递归，指数级进程爆炸。
+        // Orchestrator fork 的 worker 不应再走单实例锁/看门狗逻辑。
         bool isOrchestratorWorker = (std::getenv("RUOYI_WORKER_INDEX") != nullptr);
-        // --no-watchdog：显式跳过 watchdog 移交，直接运行服务器
-        bool noWatchdog = false;
-        for (int i = 1; i < argc; ++i)
-            if (std::string(argv[i]) == "--no-watchdog")
-                { noWatchdog = true; break; }
 
         // 诊断日志：打印进程启动参数，便于排查 Linux 进程爆炸问题
         {
@@ -87,40 +82,13 @@ std::optional<int> earlyInit(int argc, char* argv[], AppContext& ctx) {
                       << " args=[" << allArgs << "]"
                       << " fromWatchdog=" << fromWatchdog
                       << " isOrchestratorWorker=" << isOrchestratorWorker
-                      << " noWatchdog=" << noWatchdog
                       << " workerIndex=" << (wIdx ? wIdx : "null")
                       << std::endl;
         }
 
-        if (!fromWatchdog && !isOrchestratorWorker && !noWatchdog) {
-#ifdef _WIN32
-            const char* wdExe = "watchdog.exe";
-#else
-            const char* wdExe = "./watchdog";
-#endif
-            if (std::filesystem::exists(wdExe)) {
-                std::cout << "[info] watchdog detected, handing off..." << std::endl;
-#ifdef _WIN32
-                std::string cmd = std::string("\"") + wdExe + "\"";
-                STARTUPINFOA si{}; si.cb = sizeof(si);
-                PROCESS_INFORMATION pi{};
-                std::vector<char> buf(cmd.begin(), cmd.end()); buf.push_back('\0');
-                if (CreateProcessA(nullptr, buf.data(), nullptr, nullptr, FALSE,
-                                   0, nullptr, nullptr, &si, &pi)) {
-                    CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
-                    return 0;
-                }
-#else
-                pid_t p = ::fork();
-                if (p == 0) { ::execl(wdExe, wdExe, nullptr); ::_exit(1); }
-                if (p > 0) return 0;
-#endif
-            }
-        }
-
         // ── 单实例锁（防止多实例堆损坏）────────
 #ifdef _WIN32
-        if (fromWatchdog && std::getenv("RUOYI_WORKER_INDEX") == nullptr) {
+        if (std::getenv("RUOYI_WORKER_INDEX") == nullptr) {
             static HANDLE s_singleInstance =
                 CreateMutexA(nullptr, FALSE, "Local\\ruoyi-cpp-singleton");
             if (s_singleInstance && GetLastError() == ERROR_ALREADY_EXISTS) {

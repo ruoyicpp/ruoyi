@@ -71,7 +71,11 @@ public:
         std::lock_guard<std::mutex> lk(mu_);
         cfg_ = cfg;
 #ifdef RUOYI_USE_GRPC_CAPTCHA
-        if (cfg_.enabled) {
+        if (cfg_.enabled && (cfg_.serverAddr.empty() || cfg_.serverAddr == "native")) {
+            stub_.reset();
+            channel_.reset();
+            LOG_INFO << "[Captcha] native mode (local C++ captcha) type=" << cfg_.type;
+        } else if (cfg_.enabled) {
             channel_ = grpc::CreateChannel(cfg_.serverAddr,
                                            grpc::InsecureChannelCredentials());
             stub_ = captcha::CaptchaService::NewStub(channel_);
@@ -84,7 +88,7 @@ public:
         }
 #else
         if (cfg_.enabled)
-            LOG_WARN << "[Captcha] behavioral captcha requires RUOYI_USE_GRPC_CAPTCHA (Linux + libgrpc++-dev)";
+            LOG_INFO << "[Captcha] native mode (built without gRPC) type=" << cfg_.type;
 #endif
     }
 
@@ -120,7 +124,8 @@ public:
                 LOG_INFO << "[Captcha] sys_config enabled=" << en;
             }
         }
-        if (typ == "slide" || typ == "rotate") cfg_.type = typ;
+        // click=文字点选（仅本地原生实现）  random=每次在 slide/rotate/click 中随机
+        if (typ == "slide" || typ == "rotate" || typ == "click" || typ == "random") cfg_.type = typ;
     }
 
     /// 健康检查（返回 false 表示 captcha-server 不可达）
@@ -268,6 +273,8 @@ private:
     std::shared_ptr<captcha::CaptchaService::Stub> ensureStub() {
         std::lock_guard<std::mutex> lk(mu_);
         if (!cfg_.enabled) return nullptr;
+        // serverAddr="native"/空 → 纯本地 NativeCaptcha，不连 captcha-server
+        if (cfg_.serverAddr.empty() || cfg_.serverAddr == "native") return nullptr;
         if (!stub_) {
             channel_ = grpc::CreateChannel(cfg_.serverAddr,
                                            grpc::InsecureChannelCredentials());
