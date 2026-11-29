@@ -1495,6 +1495,10 @@ QQ 交流群：**7827982393**
 
 八股文题库平台：<http://question.gzbgw.com>
 
+### 相关项目
+
+- **[ruoyi-panel](https://github.com/ruoyicpp/ruoyi-panel)** — 服务器运维管理面板（Rust + C++ + Go + Python + Vue3），同属八股文资产
+
 ---
 
 ## 开源协议

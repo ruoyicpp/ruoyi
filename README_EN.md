@@ -1436,6 +1436,10 @@ Issues and Pull Requests are welcome!
 
 Contact: **ruoyicpp@outlook.com**
 
+### Related Projects
+
+- **[ruoyi-panel](https://github.com/ruoyicpp/ruoyi-panel)** — Server operations panel (Rust + C++ + Go + Python + Vue3), part of the same project family
+
 ---
 
 ## License
