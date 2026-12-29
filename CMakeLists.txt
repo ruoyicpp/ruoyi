@@ -539,7 +539,7 @@ if(WIN32)
         ${CARES_LIB}
         ${PQ_LIB}
         ${HIREDIS_LIB}
-        ${MARIADB_LIB}
+        $<$<BOOL:${RUOYI_DB_MYSQL}>:${MARIADB_LIB}>
         $<IF:$<BOOL:${RUOYI_SQLITE3MC_ENABLED}>,sqlite3mc,${SQLITE3_LIB}>
         ${JSONCPP_LIB}
         ${SSL_LIB}

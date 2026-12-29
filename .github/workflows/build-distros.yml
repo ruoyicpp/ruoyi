@@ -156,7 +156,7 @@ jobs:
               # 从 devel:gcc 仓库装 gcc14 并用 /usr/local/bin 软链覆盖 cc/c++
               if [ "${{ matrix.image }}" = "opensuse/leap:15.5" ]; then
                 zypper --non-interactive ar -p 200 -f \
-                  "https://download.opensuse.org/repositories/devel:/gcc/openSUSE_Leap_15.5/devel:gcc.repo"
+                  "https://download.opensuse.org/repositories/home:/smarty12:/gcc/openSUSE_Leap_15.5/home:smarty12:gcc.repo"
                 zypper --non-interactive refresh
                 zypper --non-interactive install -y gcc14 gcc14-c++
                 ln -sf /usr/bin/gcc-14 /usr/local/bin/gcc
