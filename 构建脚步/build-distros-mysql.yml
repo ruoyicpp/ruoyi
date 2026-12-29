@@ -78,7 +78,7 @@ jobs:
               openssl-devel jsoncpp-devel libpq-devel sqlite-devel
               hiredis-devel zlib-devel libuuid-devel libcurl-devel
               brotli-devel c-ares-devel nlohmann-json-devel
-          - image: centos:stream9
+          - image: quay.io/centos/centos:stream9
             pm: dnf
             experimental: true
             pkgs: >-
@@ -99,7 +99,6 @@ jobs:
             pm: zypper
             experimental: true
             pkgs: >-
-              -t pattern devel_basis
               cmake git ca-certificates libopenssl-devel
               jsoncpp-devel postgresql-devel sqlite3-devel
               hiredis-devel zlib-devel libuuid-devel
@@ -150,6 +149,9 @@ jobs:
               pacman -Sy --noconfirm --needed ${{ matrix.pkgs }}
               ;;
             zypper)
+              # 极简镜像没有仓库元数据，先 refresh；devel_basis pattern 单独装
+              zypper --non-interactive refresh || true
+              zypper --non-interactive install -y -t pattern devel_basis || true
               zypper --non-interactive install -y ${{ matrix.pkgs }}
               ;;
             apk)
@@ -204,6 +206,23 @@ jobs:
       - name: Smoke check binary
         run: |
           find build -maxdepth 1 -type f -executable -name 'ruoyi-cpp*' -ls
+
+      # 只有基准环境（ubuntu:24.04）产物进入 Release
+      - name: Package release artifacts
+        if: matrix.image == 'ubuntu:24.04'
+        run: |
+          mkdir -p dist
+          cp build/ruoyi-cpp dist/
+          cp build/watchdog dist/ 2>/dev/null || true
+          cp config.json dist/config.example.json 2>/dev/null || true
+          tar -czf ruoyi-cpp-ubuntu-24.04.tar.gz -C dist .
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.image == 'ubuntu:24.04'
+        with:
+          name: ruoyi-cpp-ubuntu-24.04
+          path: ruoyi-cpp-ubuntu-24.04.tar.gz
+          if-no-files-found: error
 
   # ─────────────────────────────────────────────────────────────────────────
   # Windows 构建（best-effort）
@@ -275,7 +294,8 @@ jobs:
             git clone --depth 1 --branch "'"${{ env.DROGON_TAG }}"'" \
               --recursive https://github.com/drogonframework/drogon.git ~/drogon
             # 去掉 trantor/drogon 自带的 -Werror（新版 OpenSSL deprecated 警告会挂）
-            sed -i 's/-Wall -Wextra -Werror/-Wall -Wextra/' \
+            # 注意：外层脚本是单引号包裹，这里 sed 表达式必须用双引号
+            sed -i "s/-Wall -Wextra -Werror/-Wall -Wextra/" \
               ~/drogon/trantor/CMakeLists.txt ~/drogon/CMakeLists.txt
             cd ~/drogon
             cmake -B build -G "MinGW Makefiles" \
@@ -359,3 +379,33 @@ jobs:
           name: ruoyi-watchdog-linux-x86_64
           path: watchdog-rs/target/release/ruoyi-watchdog
           if-no-files-found: error
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Release：基准环境构建成功后，把二进制发布到 GitHub Releases
+  # （prerelease/tag = nightly-<run_number>，每次 push 一个快照）
+  # ─────────────────────────────────────────────────────────────────────────
+  release:
+    name: Publish release artifacts
+    needs: [build-linux, build-watchdog-rs]
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/master' &&
+      needs.build-linux.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nightly-${{ github.run_number }}
+          name: Nightly ${{ github.sha }}
+          prerelease: true
+          generate_release_notes: true
+          files: |
+            artifacts/ruoyi-cpp-ubuntu-24.04/*.tar.gz
+            artifacts/ruoyi-watchdog-linux-x86_64/ruoyi-watchdog
