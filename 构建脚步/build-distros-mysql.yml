@@ -78,6 +78,25 @@ jobs:
               openssl-devel jsoncpp-devel libpq-devel sqlite-devel
               hiredis-devel zlib-devel libuuid-devel libcurl-devel
               brotli-devel c-ares-devel nlohmann-json-devel
+          - image: centos:stream:9
+            pm: dnf
+            experimental: true
+            pkgs: >-
+              epel-release
+              gcc-c++ cmake make pkgconf-pkg-config git ca-certificates
+              openssl-devel jsoncpp-devel libpq-devel sqlite-devel
+              hiredis-devel zlib-devel libuuid-devel libcurl-devel
+              brotli-devel c-ares-devel nlohmann-json-devel
+          - image: centos:7
+            pm: yum
+            experimental: true
+            pkgs: >-
+              centos-release-scl epel-release
+              devtoolset-11-bzip2 devtoolset-11-gcc devtoolset-11-gcc-c++
+              cmake3 make pkgconfig git ca-certificates
+              openssl-devel jsoncpp-devel postgresql-devel sqlite-devel
+              hiredis-devel zlib-devel libuuid-devel libcurl-devel
+              brotli-devel c-ares-devel nlohmann-json-devel
           - image: archlinux:latest
             pm: pacman
             experimental: true
@@ -129,8 +148,22 @@ jobs:
               fi
               apt-get install -y --no-install-recommends ${{ matrix.pkgs }}
               ;;
-            dnf)
-              dnf install -y ${{ matrix.pkgs }}
+            dnf|yum)
+              # centos:7 已 EOL，镜像源迁移到 vault.centos.org
+              if [ "${{ matrix.image }}" = "centos:7" ]; then
+                sed -i -e 's|^mirrorlist=|#mirrorlist=|g' \
+                       -e 's|^#baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|g' \
+                       /etc/yum.repos.d/CentOS-*.repo
+                yum clean all
+              fi
+              ${{ matrix.pm }} install -y ${{ matrix.pkgs }}
+              # centos:7：devtoolset-11 提供 gcc 11（默认 gcc 4.8 编不了 C++20），
+              # cmake3 → cmake 软链
+              if [ "${{ matrix.image }}" = "centos:7" ]; then
+                echo "/opt/rh/devtoolset-11/root/usr/bin" >> "$GITHUB_PATH"
+                export PATH="/opt/rh/devtoolset-11/root/usr/bin:$PATH"
+                ln -sf "$(command -v cmake3 || echo /usr/bin/cmake3)" /usr/local/bin/cmake
+              fi
               ;;
             pacman)
               pacman -Syu --noconfirm --needed archlinux-keyring || true
@@ -156,7 +189,7 @@ jobs:
           if [ ! -f /etc/ssl/certs/ca-certificates.crt ]; then
             case "${{ matrix.pm }}" in
               apt)    apt-get update -qq && apt-get install -y -qq ca-certificates ;;
-              dnf)    dnf install -y -q ca-certificates ;;
+              dnf|yum) ${{ matrix.pm }} install -y -q ca-certificates ;;
               pacman) pacman -Sy --noconfirm ca-certificates ;;
               zypper) zypper --non-interactive install -y ca-certificates ;;
               apk)    apk add --no-cache ca-certificates ;;
@@ -305,3 +338,38 @@ jobs:
             cd "'"$WS"'"
             find build -maxdepth 1 -type f -name "ruoyi-cpp*.exe" -ls
           '
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Rust 看门狗（watchdog-rs/）：独立 cargo 项目，单文件 + libc 依赖
+  # ─────────────────────────────────────────────────────────────────────────
+  build-watchdog-rs:
+    name: Build / watchdog-rs (rust stable)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: watchdog-rs -> target
+
+      - name: Build watchdog-rs
+        working-directory: watchdog-rs
+        run: cargo build --release --locked
+
+      - name: Smoke check binary
+        run: |
+          file watchdog-rs/target/release/ruoyi-watchdog
+          watchdog-rs/target/release/ruoyi-watchdog --version || true
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruoyi-watchdog-linux-x86_64
+          path: watchdog-rs/target/release/ruoyi-watchdog
+          if-no-files-found: error
