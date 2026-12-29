@@ -30,6 +30,7 @@ jobs:
       matrix:
         include:
           - image: ubuntu:24.04
+            dist: ubuntu-24.04
             pm: apt
             experimental: false
             pkgs: >-
@@ -38,6 +39,7 @@ jobs:
               libhiredis-dev zlib1g-dev uuid-dev libcurl4-openssl-dev
               libbrotli-dev libc-ares-dev nlohmann-json3-dev
           - image: debian:12
+            dist: debian-12
             pm: apt
             experimental: true
             pkgs: >-
@@ -46,6 +48,7 @@ jobs:
               libhiredis-dev zlib1g-dev uuid-dev libcurl4-openssl-dev
               libbrotli-dev libc-ares-dev nlohmann-json3-dev
           - image: debian:11
+            dist: debian-11
             pm: apt
             experimental: true
             pkgs: >-
@@ -54,6 +57,7 @@ jobs:
               libhiredis-dev zlib1g-dev uuid-dev libcurl4-openssl-dev
               libbrotli-dev libc-ares-dev nlohmann-json3-dev
           - image: ubuntu:22.04
+            dist: ubuntu-22.04
             pm: apt
             experimental: true
             pkgs: >-
@@ -62,6 +66,7 @@ jobs:
               libhiredis-dev zlib1g-dev uuid-dev libcurl4-openssl-dev
               libbrotli-dev libc-ares-dev nlohmann-json3-dev
           - image: fedora:40
+            dist: fedora-40
             pm: dnf
             experimental: true
             pkgs: >-
@@ -70,6 +75,7 @@ jobs:
               hiredis-devel zlib-devel libuuid-devel libcurl-devel
               brotli-devel c-ares-devel nlohmann-json-devel
           - image: rockylinux:9
+            dist: rockylinux-9
             pm: dnf
             experimental: true
             pkgs: >-
@@ -79,6 +85,7 @@ jobs:
               hiredis-devel zlib-devel libuuid-devel libcurl-devel
               brotli-devel c-ares-devel nlohmann-json-devel
           - image: quay.io/centos/centos:stream9
+            dist: centos-stream9
             pm: dnf
             experimental: true
             pkgs: >-
@@ -88,6 +95,7 @@ jobs:
               hiredis-devel zlib-devel libuuid-devel libcurl-devel
               brotli-devel c-ares-devel nlohmann-json-devel
           - image: archlinux:latest
+            dist: archlinux
             pm: pacman
             experimental: true
             pkgs: >-
@@ -96,6 +104,7 @@ jobs:
               hiredis zlib util-linux-libs curl brotli c-ares
               nlohmann-json
           - image: opensuse/leap:15.5
+            dist: opensuse-leap-15.5
             pm: zypper
             experimental: true
             pkgs: >-
@@ -218,21 +227,19 @@ jobs:
         run: |
           find build -maxdepth 1 -type f -executable -name 'ruoyi-cpp*' -ls
 
-      # 只有基准环境（ubuntu:24.04）产物进入 Release
+      # 所有编译成功的发行版都打包为 artifact，release job 统一收集
       - name: Package release artifacts
-        if: matrix.image == 'ubuntu:24.04'
         run: |
           mkdir -p dist
           cp build/ruoyi-cpp dist/
           cp build/watchdog dist/ 2>/dev/null || true
           cp config.json dist/config.example.json 2>/dev/null || true
-          tar -czf ruoyi-cpp-ubuntu-24.04.tar.gz -C dist .
+          tar -czf "ruoyi-cpp-${{ matrix.dist }}.tar.gz" -C dist .
 
       - uses: actions/upload-artifact@v4
-        if: matrix.image == 'ubuntu:24.04'
         with:
-          name: ruoyi-cpp-ubuntu-24.04
-          path: ruoyi-cpp-ubuntu-24.04.tar.gz
+          name: ruoyi-cpp-${{ matrix.dist }}
+          path: ruoyi-cpp-${{ matrix.dist }}.tar.gz
           if-no-files-found: error
 
   # ─────────────────────────────────────────────────────────────────────────
@@ -356,6 +363,21 @@ jobs:
             find build -maxdepth 1 -type f -name "ruoyi-cpp*.exe" -ls
           '
 
+      - name: Package Windows artifacts
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build\ruoyi-cpp.exe dist\
+          if (Test-Path build\watchdog.exe) { Copy-Item build\watchdog.exe dist\ }
+          Copy-Item config.json dist\config.example.json
+          Compress-Archive -Path dist\* -DestinationPath ruoyi-cpp-windows-2022.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ruoyi-cpp-windows-2022
+          path: ruoyi-cpp-windows-2022.zip
+          if-no-files-found: error
+
   # ─────────────────────────────────────────────────────────────────────────
   # Rust 看门狗（watchdog-rs/）：独立 cargo 项目，单文件 + libc 依赖
   # ─────────────────────────────────────────────────────────────────────────
@@ -382,7 +404,8 @@ jobs:
       - name: Smoke check binary
         run: |
           file watchdog-rs/target/release/ruoyi-watchdog
-          watchdog-rs/target/release/ruoyi-watchdog --version || true
+          # --version 未实现会进入守护循环卡死，用 timeout 兜底
+          timeout 3 watchdog-rs/target/release/ruoyi-watchdog --version || true
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -397,7 +420,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────
   release:
     name: Publish release artifacts
-    needs: [build-linux, build-watchdog-rs]
+    needs: [build-linux, build-windows, build-watchdog-rs]
     if: >-
       github.event_name == 'push' &&
       github.ref == 'refs/heads/master' &&
@@ -408,6 +431,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: ruoyi-*
+          merge-multiple: true
           path: artifacts
 
       - name: Create GitHub Release
@@ -417,6 +442,4 @@ jobs:
           name: Nightly ${{ github.sha }}
           prerelease: true
           generate_release_notes: true
-          files: |
-            artifacts/ruoyi-cpp-ubuntu-24.04/*.tar.gz
-            artifacts/ruoyi-watchdog-linux-x86_64/ruoyi-watchdog
+          files: artifacts/*
