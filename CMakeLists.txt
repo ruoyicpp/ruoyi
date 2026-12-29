@@ -142,6 +142,12 @@ else()
     endif()
 endif()
 
+# ── 唐僧叨叨 IM 集成（可选，需 src/im 源码与 TangSengDaoDao DLL/so）──
+option(RUOYI_WITH_IM "唐僧叨叨 IM 集成（需要 src/im 源码与 TangSengDaoDao DLL/so）" OFF)
+if(RUOYI_WITH_IM)
+    add_compile_definitions(RUOYI_WITH_IM=1)
+endif()
+
 # ── drogon_pg_driver 自研驱动（可选）──────────────────────────
 # 默认 OFF，使用官方 libpq；ON 时走 src/third_party/drogon_pg_driver
 # （连接池 3~24 + 熔断器 + 独占事务 + 异步写队列）
@@ -295,9 +301,16 @@ file(GLOB_RECURSE SOURCES
 
 
 # 添加 IM 集成文件（排除 src/im/111 中的 protobuf 文件）
-file(GLOB IM_SOURCES src/im/*.cc)
-list(APPEND SOURCES ${IM_SOURCES})
-message(STATUS "[IM] IM sources: ${IM_SOURCES}")
+# 仅在 -DRUOYI_WITH_IM=ON 且 src/im 存在时编译
+if(RUOYI_WITH_IM AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/im")
+    file(GLOB IM_SOURCES src/im/*.cc)
+    list(APPEND SOURCES ${IM_SOURCES})
+    message(STATUS "[IM] IM sources: ${IM_SOURCES}")
+elseif(RUOYI_WITH_IM)
+    message(WARNING "RUOYI_WITH_IM=ON 但 src/im 不存在，IM 功能不可用")
+else()
+    message(STATUS "[IM] DISABLED (set -DRUOYI_WITH_IM=ON to enable)")
+endif()
 
 add_executable(${PROJECT_NAME} ${SOURCES})
 
@@ -488,7 +501,7 @@ if(WIN32)
         ${JWT_CPP_INCLUDE}
         ${VCPKG_INCLUDE_DIR}
         ${POSTGRESQL_INCLUDE_DIR}
-        ${TANGSENGDAODAO_INCLUDE_DIR}
+        $<$<BOOL:${RUOYI_WITH_IM}>:${TANGSENGDAODAO_INCLUDE_DIR}>
         $<$<BOOL:${RUOYI_DB_MYSQL}>:${MYSQL_INCLUDE_DIR}>
     )
     target_compile_definitions(${PROJECT_NAME} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX DROGON_STATIC_DEFINE TRANTOR_STATIC_DEFINE JSONCPP_STATIC_DEFINE)
