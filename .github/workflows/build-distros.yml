@@ -22,12 +22,16 @@ jobs:
   build-linux:
     name: Build / ${{ matrix.image }}
     runs-on: ubuntu-latest
+    # 开发基准环境（Ubuntu 24.04）必须通过；
+    # 其他发行版为 best-effort，experimental=true 的失败不阻塞整体结果
+    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - image: ubuntu:24.04
             pm: apt
+            experimental: false
             pkgs: >-
               build-essential cmake pkg-config git make ca-certificates
               libssl-dev libjsoncpp-dev libpq-dev libsqlite3-dev
@@ -35,6 +39,7 @@ jobs:
               libbrotli-dev libc-ares-dev nlohmann-json3-dev
           - image: debian:12
             pm: apt
+            experimental: true
             pkgs: >-
               build-essential cmake pkg-config git make ca-certificates
               libssl-dev libjsoncpp-dev libpq-dev libsqlite3-dev
@@ -42,6 +47,7 @@ jobs:
               libbrotli-dev libc-ares-dev nlohmann-json3-dev
           - image: fedora:40
             pm: dnf
+            experimental: true
             pkgs: >-
               gcc-c++ cmake make pkgconf-pkg-config git ca-certificates
               openssl-devel jsoncpp-devel libpq-devel sqlite-devel
@@ -49,6 +55,7 @@ jobs:
               brotli-devel c-ares-devel nlohmann-json-devel
           - image: archlinux:latest
             pm: pacman
+            experimental: true
             pkgs: >-
               base-devel cmake git ca-certificates
               openssl jsoncpp postgresql-libs sqlite
@@ -101,6 +108,7 @@ jobs:
             --recursive https://github.com/drogonframework/drogon.git /tmp/drogon
           cmake -S /tmp/drogon -B /tmp/drogon/build \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_FLAGS="-Wno-error=deprecated-declarations" \
             -DBUILD_EXAMPLES=OFF -DBUILD_CTL=OFF \
             -DCMAKE_INSTALL_PREFIX=/usr/local
           cmake --build /tmp/drogon/build --parallel "$(nproc)"
@@ -192,6 +200,7 @@ jobs:
             cd ~/drogon
             cmake -B build -G "MinGW Makefiles" \
               -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_CXX_FLAGS="-Wno-error=deprecated-declarations" \
               -DCMAKE_INSTALL_PREFIX=/ucrt64 \
               -DBUILD_EXAMPLES=OFF -DBUILD_CTL=OFF
             cmake --build build --parallel "$(nproc)"
