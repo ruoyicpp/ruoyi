@@ -152,6 +152,18 @@ jobs:
               # 极简镜像没有仓库元数据，先 refresh；devel_basis pattern 单独装
               zypper --non-interactive refresh || true
               zypper --non-interactive install -y -t pattern devel_basis || true
+              # Leap 15.5 自带 gcc7 不支持 C++20，
+              # 从 devel:gcc 仓库装 gcc14 并用 /usr/local/bin 软链覆盖 cc/c++
+              if [ "${{ matrix.image }}" = "opensuse/leap:15.5" ]; then
+                zypper --non-interactive ar -p 200 -f \
+                  "https://download.opensuse.org/repositories/devel:/gcc/openSUSE_Leap_15.5/devel:gcc.repo"
+                zypper --non-interactive refresh
+                zypper --non-interactive install -y gcc14 gcc14-c++
+                ln -sf /usr/bin/gcc-14 /usr/local/bin/gcc
+                ln -sf /usr/bin/g++-14 /usr/local/bin/g++
+                ln -sf /usr/bin/gcc-14 /usr/local/bin/cc
+                ln -sf /usr/bin/g++-14 /usr/local/bin/c++
+              fi
               zypper --non-interactive install -y ${{ matrix.pkgs }}
               ;;
             apk)
