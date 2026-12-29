@@ -16,21 +16,21 @@ void ConfigValidator::registerConfig(const ConfigValue& cfg) {
 
 void ConfigValidator::registerDefaultSchema() {
     // 数据库配置
-    registerConfig({"database.host", "127.0.0.1", "RUOYI_DB_HOST", "数据库主机"});
+    registerConfig({"database.host", std::string("127.0.0.1"), "RUOYI_DB_HOST", "数据库主机"});
     registerConfig({"database.port", 5432, "RUOYI_DB_PORT", "数据库端口"});
-    registerConfig({"database.dbname", "ruoyi", "RUOYI_DB_NAME", "数据库名"});
-    registerConfig({"database.user", "postgres", "RUOYI_DB_USER", "数据库用户名"});
-    registerConfig({"database.passwd", "", "RUOYI_DB_PASSWORD", "数据库密码", false, true});
+    registerConfig({"database.dbname", std::string("ruoyi"), "RUOYI_DB_NAME", "数据库名"});
+    registerConfig({"database.user", std::string("postgres"), "RUOYI_DB_USER", "数据库用户名"});
+    registerConfig({"database.passwd", std::string(""), "RUOYI_DB_PASSWORD", "数据库密码", false, true});
     registerConfig({"database.maxConnections", 20, "RUOYI_DB_MAX_CONN", "最大连接数", false, false, "", 1, 1000});
 
     // Redis配置
     registerConfig({"redis.enabled", false, "RUOYI_REDIS_ENABLED", "启用Redis"});
-    registerConfig({"redis.host", "127.0.0.1", "RUOYI_REDIS_HOST", "Redis主机"});
+    registerConfig({"redis.host", std::string("127.0.0.1"), "RUOYI_REDIS_HOST", "Redis主机"});
     registerConfig({"redis.port", 6379, "RUOYI_REDIS_PORT", "Redis端口"});
-    registerConfig({"redis.password", "", "RUOYI_REDIS_PASSWORD", "Redis密码", false, true});
+    registerConfig({"redis.password", std::string(""), "RUOYI_REDIS_PASSWORD", "Redis密码", false, true});
 
     // JWT配置
-    registerConfig({"jwt.secret", "ruoyi-cpp-secret", "RUOYI_JWT_SECRET", "JWT密钥", true, true, "", 16});
+    registerConfig({"jwt.secret", std::string("ruoyi-cpp-secret"), "RUOYI_JWT_SECRET", "JWT密钥", true, true, "", 16});
     registerConfig({"jwt.expire_minutes", 30, "RUOYI_JWT_EXPIRE", "Token过期时间(分钟)"});
 
     // 服务器配置
@@ -38,9 +38,9 @@ void ConfigValidator::registerDefaultSchema() {
     registerConfig({"server.threads", 4, "RUOYI_SERVER_THREADS", "工作线程数", false, false, "", 1, 64});
 
     // 安全配置
-    registerConfig({"security.admin_whitelist", "", "RUOYI_ADMIN_WHITELIST", "管理员IP白名单"});
+    registerConfig({"security.admin_whitelist", std::string(""), "RUOYI_ADMIN_WHITELIST", "管理员IP白名单"});
     registerConfig({"security.rate_limit", true, "RUOYI_RATE_LIMIT", "启用限流"});
-    registerConfig({"security.cors_origins", "", "RUOYI_CORS_ORIGINS", "CORS允许的源"});
+    registerConfig({"security.cors_origins", std::string(""), "RUOYI_CORS_ORIGINS", "CORS允许的源"});
 }
 
 ValidationResult ConfigValidator::validate(const Json::Value& config, const std::string& env) const {

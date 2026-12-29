@@ -72,11 +72,23 @@ void registerStartupAdvice(AppContext& ctx) {
                      << "/" << dbCfg.get("dbname","ruoyi").asString()
                      << " (type=" << dbType << ")";
 
-            // 如果是 MySQL，跳过 PostgreSQL 连接，由 DatabaseAdapter 处理
+            // 按 database.type 选择后端：
+            //   mysql/mariadb → RUOYI_DB_MYSQL 编译的 MySQL 同步后端
+            //   其他          → PostgreSQL（libpq / drogon_pg_driver）
             bool pgOk = false;
             if (dbType == "mysql" || dbType == "mariadb") {
-                LOG_INFO << "[MySQL] 使用 DatabaseAdapter 处理 MySQL 连接，跳过 PostgreSQL 驱动";
-                pgOk = false;  // MySQL 不使用 PostgreSQL 驱动
+#ifdef RUOYI_DB_MYSQL
+                pgOk = DatabaseService::instance().connectMysql(
+                    dbCfg.get("host", "127.0.0.1").asString(),
+                    (unsigned int)dbCfg.get("port", 3306).asInt(),
+                    dbCfg.get("dbname", "ruoyi").asString(),
+                    dbCfg.get("user", "root").asString(),
+                    dbCfg.get("passwd", "").asString());
+#else
+                LOG_ERROR << "[MySQL] config.database.type=mysql 但当前构建未启用 "
+                             "RUOYI_DB_MYSQL（cmake -DRUOYI_DB_MYSQL=ON），回退 SQLite";
+                pgOk = false;
+#endif
             } else {
                 // PostgreSQL 或其他类型，使用 PostgreSQL 驱动
                 pgOk = DatabaseService::instance().connect(buildDbConnStr(*cfgLoader, 5));
@@ -139,7 +151,8 @@ void registerStartupAdvice(AppContext& ctx) {
                 LOG_ERROR << "数据库连接失败，已切换到 SQLite 回退!";
                 DatabaseService::instance().activateSqliteFallback();
             } else {
-                LOG_INFO << "已连接 PostgreSQL，SQLite 双写已就绪";
+                LOG_INFO << "主库已连接: " << DatabaseService::instance().backendInfo()
+                         << "，SQLite 双写/回退已就绪";
             }
         } else {
             LOG_ERROR << "config.json 中未找到 database 配置段";

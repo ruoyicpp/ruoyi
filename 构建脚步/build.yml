@@ -1,0 +1,46 @@
+# ========================================================
+# Gitee Go 流水线：ruoyi-cpp C++ 项目构建
+# push 到 master/main 时自动触发
+#
+# 说明：Gitee Go 云端没有 GitHub Actions 那样的矩阵，
+# 云端编译插件里与 C++ 对应的是 "GCC 构建"（build@gcc），
+# 底层是 CentOS/Ubuntu 系容器，支持自定义 commands。
+# 实际编译逻辑在 scripts/ci_build.sh（自动识别发行版装依赖、
+# 源码编译 drogon、构建本项目）。
+#
+# 注意：若你的 Gitee Go 版本里没有 GCC 插件，可改用：
+#   1) "镜像构建"插件 build@docker + 自定义 Dockerfile
+#   2) 自有主机 + shell@agent 跑 scripts/ci_build.sh
+# ========================================================
+name: ruoyi-cpp-build
+displayName: 'ruoyi-cpp C++ 构建'
+
+triggers:
+  push:
+    - matchType: PRECISE
+      branch: master
+    - matchType: PRECISE
+      branch: main
+
+commitMessage: ''
+
+stages:
+  - stage:
+      name: cpp-build-stage
+      displayName: 'C++ Build Stage'
+      failFast: false
+      steps:
+        - step: build@gcc
+          name: gcc-build
+          displayName: 'GCC Build (drogon + project)'
+          inputs:
+            # 支持 4.8 / 5.5 / 6.5 / 8.4 / 9.4 / 10.3；项目用 C++20，必须 10.3
+            gccVersion: 10.3
+            commands: |
+              set -e
+              bash scripts/ci_build.sh
+            # 构建产物暂存（可选，7 天后自动清除，不上传制品库）
+            artifacts:
+              - name: BUILD_ARTIFACT
+                path:
+                  - ./ci-artifacts

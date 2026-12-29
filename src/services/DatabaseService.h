@@ -46,12 +46,14 @@
 #pragma once
 
 // =============================================================
-// 双驱动分发：
-//   - RUOYI_USE_PG_DRIVER ON  → 走自研 drogon_pg_driver（连接池 + 熔断 + 独占事务）
-//   - RUOYI_USE_PG_DRIVER OFF → 走官方 libpq 单连接 / libpq-lite pool（本文件下方实现）
-// 控制器代码无需改动，永远 #include "DatabaseService.h"。
+// 三后端分发（编译期选择，控制器代码无需改动）：
+//   - RUOYI_DB_MYSQL ON      → 走 MySQL/MariaDB 同步后端（DatabaseServiceMysql.h）
+//   - RUOYI_USE_PG_DRIVER ON → 走自研 drogon_pg_driver（连接池 + 熔断 + 独占事务）
+//   - 都不开                  → 走官方 libpq 单连接 / libpq-lite pool（本文件下方实现）
 // =============================================================
-#ifdef RUOYI_USE_PG_DRIVER
+#ifdef RUOYI_DB_MYSQL
+#  include "DatabaseServiceMysql.h"
+#elif defined(RUOYI_USE_PG_DRIVER)
 #  include "DatabaseServicePg.h"
 #else
 

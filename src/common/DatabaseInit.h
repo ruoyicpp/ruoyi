@@ -20,6 +20,11 @@ public:
         }
         if (db.isUsingSqlite()) {
             runSqlite(db);
+        } else if (db.backendInfo().find("mysql") != std::string::npos) {
+            // MySQL 后端：DDL 是 PostgreSQL 方言，无法直接执行。
+            // 表结构 + 种子数据请手动导入 sql/mysql_schema.sql。
+            std::cout << "[DatabaseInit] MySQL 模式：跳过自动建表，请先导入 sql/mysql_schema.sql"
+                      << std::endl;
         } else {
             createTables(db);
             // 扩展 password 列长度为 PBKDF2 格式（约105字符）
