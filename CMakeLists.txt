@@ -708,6 +708,7 @@ else()
         $<$<BOOL:${RUOYI_DB_MYSQL}>:${MARIADB_LIB}>
         $<IF:$<BOOL:${RUOYI_SQLITE3MC_ENABLED}>,sqlite3mc,${SQLITE3_LIB}>
         ${JSONCPP_LIBRARIES}
+        ${OPENSSL_LIBRARIES}
         ${CURL_LIB}
         ${ZLIB_LIB}
         ${UUID_LIB}
