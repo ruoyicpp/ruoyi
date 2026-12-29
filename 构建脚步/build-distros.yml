@@ -102,7 +102,7 @@ jobs:
               cmake git ca-certificates libopenssl-devel
               jsoncpp-devel postgresql-devel sqlite3-devel
               hiredis-devel zlib-devel libuuid-devel
-              libcurl-devel brotli-devel c-ares-devel
+              libcurl-devel libbrotli-devel c-ares-devel
               nlohmann_json-devel
           # 注：alpine(musl) 无法运行 actions/checkout（容器内无 node/bash），
           # 已从矩阵移除
@@ -260,8 +260,10 @@ jobs:
             # 不用 -Syu：msys2 自更新会要求关闭终端，把 CI shell 干掉
             pacman -Sy --noconfirm --needed
             pacman -S --noconfirm --needed \
-              base-devel cmake git \
+              base-devel git \
               mingw-w64-ucrt-x86_64-toolchain \
+              mingw-w64-ucrt-x86_64-cmake \
+              mingw-w64-ucrt-x86_64-make \
               mingw-w64-ucrt-x86_64-openssl \
               mingw-w64-ucrt-x86_64-jsoncpp \
               mingw-w64-ucrt-x86_64-postgresql \
@@ -296,7 +298,7 @@ jobs:
             sed -i "s/-Wall -Wextra -Werror/-Wall -Wextra/" \
               ~/drogon/trantor/CMakeLists.txt ~/drogon/CMakeLists.txt
             cd ~/drogon
-            cmake -B build -G "MinGW Makefiles" \
+            /ucrt64/bin/cmake -B build -G "MinGW Makefiles" \
               -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_CXX_FLAGS="-Wno-error=deprecated-declarations" \
               -DCMAKE_INSTALL_PREFIX=/ucrt64 \
@@ -312,7 +314,7 @@ jobs:
           MSYSTEM=UCRT64 /c/msys64/usr/bin/bash.exe -lc '
             set -e
             cd "'"$WS"'"
-            cmake -S . -B build -G "MinGW Makefiles" \
+            /ucrt64/bin/cmake -S . -B build -G "MinGW Makefiles" \
               -DCMAKE_BUILD_TYPE=Release \
               -DMSYS_PREFIX="C:/msys64/ucrt64" \
               -DJWT_CPP_INCLUDE="C:/msys64/ucrt64/include" \
