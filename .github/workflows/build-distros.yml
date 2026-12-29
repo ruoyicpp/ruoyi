@@ -30,6 +30,7 @@ jobs:
       matrix:
         include:
           - image: ubuntu:24.04
+            dist: ubuntu-24.04
             pm: apt
             experimental: false
             pkgs: >-
@@ -38,6 +39,7 @@ jobs:
               libhiredis-dev zlib1g-dev uuid-dev libcurl4-openssl-dev
               libbrotli-dev libc-ares-dev nlohmann-json3-dev
           - image: debian:12
+            dist: debian-12
             pm: apt
             experimental: true
             pkgs: >-
@@ -46,6 +48,7 @@ jobs:
               libhiredis-dev zlib1g-dev uuid-dev libcurl4-openssl-dev
               libbrotli-dev libc-ares-dev nlohmann-json3-dev
           - image: debian:11
+            dist: debian-11
             pm: apt
             experimental: true
             pkgs: >-
@@ -54,6 +57,7 @@ jobs:
               libhiredis-dev zlib1g-dev uuid-dev libcurl4-openssl-dev
               libbrotli-dev libc-ares-dev nlohmann-json3-dev
           - image: ubuntu:22.04
+            dist: ubuntu-22.04
             pm: apt
             experimental: true
             pkgs: >-
@@ -62,6 +66,7 @@ jobs:
               libhiredis-dev zlib1g-dev uuid-dev libcurl4-openssl-dev
               libbrotli-dev libc-ares-dev nlohmann-json3-dev
           - image: fedora:40
+            dist: fedora-40
             pm: dnf
             experimental: true
             pkgs: >-
@@ -70,6 +75,7 @@ jobs:
               hiredis-devel zlib-devel libuuid-devel libcurl-devel
               brotli-devel c-ares-devel nlohmann-json-devel
           - image: rockylinux:9
+            dist: rockylinux-9
             pm: dnf
             experimental: true
             pkgs: >-
@@ -79,6 +85,7 @@ jobs:
               hiredis-devel zlib-devel libuuid-devel libcurl-devel
               brotli-devel c-ares-devel nlohmann-json-devel
           - image: quay.io/centos/centos:stream9
+            dist: centos-stream9
             pm: dnf
             experimental: true
             pkgs: >-
@@ -88,6 +95,7 @@ jobs:
               hiredis-devel zlib-devel libuuid-devel libcurl-devel
               brotli-devel c-ares-devel nlohmann-json-devel
           - image: archlinux:latest
+            dist: archlinux
             pm: pacman
             experimental: true
             pkgs: >-
@@ -96,6 +104,7 @@ jobs:
               hiredis zlib util-linux-libs curl brotli c-ares
               nlohmann-json
           - image: opensuse/leap:15.5
+            dist: opensuse-leap-15.5
             pm: zypper
             experimental: true
             pkgs: >-
@@ -382,7 +391,8 @@ jobs:
       - name: Smoke check binary
         run: |
           file watchdog-rs/target/release/ruoyi-watchdog
-          watchdog-rs/target/release/ruoyi-watchdog --version || true
+          # --version 未实现会进入守护循环卡死，用 timeout 兜底
+          timeout 3 watchdog-rs/target/release/ruoyi-watchdog --version || true
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
