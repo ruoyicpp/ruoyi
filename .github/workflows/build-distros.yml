@@ -32,27 +32,28 @@ jobs:
               build-essential cmake pkg-config git make ca-certificates
               libssl-dev libjsoncpp-dev libpq-dev libsqlite3-dev
               libhiredis-dev zlib1g-dev uuid-dev libcurl4-openssl-dev
-              libbrotli-dev libc-ares-dev
+              libbrotli-dev libc-ares-dev nlohmann-json3-dev
           - image: debian:12
             pm: apt
             pkgs: >-
               build-essential cmake pkg-config git make ca-certificates
               libssl-dev libjsoncpp-dev libpq-dev libsqlite3-dev
               libhiredis-dev zlib1g-dev uuid-dev libcurl4-openssl-dev
-              libbrotli-dev libc-ares-dev
+              libbrotli-dev libc-ares-dev nlohmann-json3-dev
           - image: fedora:40
             pm: dnf
             pkgs: >-
               gcc-c++ cmake make pkgconf-pkg-config git ca-certificates
               openssl-devel jsoncpp-devel libpq-devel sqlite-devel
               hiredis-devel zlib-devel libuuid-devel libcurl-devel
-              brotli-devel c-ares-devel
+              brotli-devel c-ares-devel nlohmann-json-devel
           - image: archlinux:latest
             pm: pacman
             pkgs: >-
               base-devel cmake git ca-certificates
               openssl jsoncpp postgresql-libs sqlite
               hiredis zlib util-linux-libs curl brotli c-ares
+              nlohmann-json
 
     container:
       image: ${{ matrix.image }}
@@ -79,6 +80,12 @@ jobs:
               pacman -Sy --noconfirm --needed ${{ matrix.pkgs }}
               ;;
           esac
+
+      - name: Fetch jwt-cpp headers (header-only)
+        run: |
+          git clone --depth 1 https://github.com/Thalhammer/jwt-cpp.git /tmp/jwt-cpp
+          mkdir -p /usr/local/include
+          cp -r /tmp/jwt-cpp/include/jwt-cpp /usr/local/include/
 
       - name: Build & install Drogon ${{ env.DROGON_TAG }}
         run: |
@@ -143,7 +150,15 @@ jobs:
             mingw-w64-ucrt-x86_64-curl \
             mingw-w64-ucrt-x86_64-brotli \
             mingw-w64-ucrt-x86_64-c-ares \
-            mingw-w64-ucrt-x86_64-util-linux
+            mingw-w64-ucrt-x86_64-util-linux \
+            mingw-w64-ucrt-x86_64-nlohmann-json
+
+      - name: Fetch jwt-cpp headers (ucrt64)
+        shell: msys2 {0}
+        run: |
+          git clone --depth 1 https://github.com/Thalhammer/jwt-cpp.git /tmp/jwt-cpp
+          mkdir -p /ucrt64/include
+          cp -r /tmp/jwt-cpp/include/jwt-cpp /ucrt64/include/
 
       - name: Build & install Drogon (ucrt64)
         shell: msys2 {0}
@@ -165,6 +180,7 @@ jobs:
           cmake -S . -B build -G "MinGW Makefiles" \
             -DCMAKE_BUILD_TYPE=Release \
             -DMSYS_PREFIX="C:/msys64/ucrt64" \
+            -DJWT_CPP_INCLUDE="C:/msys64/ucrt64/include" \
             -DDROGON_INSTALL_PREFIX="C:/msys64/ucrt64" \
             -DTANGSENGDAODAO_DLL_PATH="C:/nonexistent" \
             -DRUOYI_USE_MINIO_CPP=OFF \
