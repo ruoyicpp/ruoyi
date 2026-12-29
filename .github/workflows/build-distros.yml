@@ -197,6 +197,10 @@ jobs:
           fi
           git clone --depth 1 --branch "${{ env.DROGON_TAG }}" \
             --recursive https://github.com/drogonframework/drogon.git /tmp/drogon
+          # trantor/drogon 自带 -Werror，新的发行版 OpenSSL 头文件里
+          # X509_check_host 等 API 标记 deprecated 会直接编译失败，去掉 -Werror
+          sed -i 's/-Wall -Wextra -Werror/-Wall -Wextra/' \
+            /tmp/drogon/trantor/CMakeLists.txt /tmp/drogon/CMakeLists.txt
           cmake -S /tmp/drogon -B /tmp/drogon/build \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_FLAGS="-Wno-error=deprecated-declarations" \
@@ -289,6 +293,9 @@ jobs:
             set -e
             git clone --depth 1 --branch "'"${{ env.DROGON_TAG }}"'" \
               --recursive https://github.com/drogonframework/drogon.git ~/drogon
+            # 去掉 trantor/drogon 自带的 -Werror（新版 OpenSSL deprecated 警告会挂）
+            sed -i 's/-Wall -Wextra -Werror/-Wall -Wextra/' \
+              ~/drogon/trantor/CMakeLists.txt ~/drogon/CMakeLists.txt
             cd ~/drogon
             cmake -B build -G "MinGW Makefiles" \
               -DCMAKE_BUILD_TYPE=Release \
