@@ -146,6 +146,33 @@ endif()
 # 默认 OFF，使用官方 libpq；ON 时走 src/third_party/drogon_pg_driver
 # （连接池 3~24 + 熔断器 + 独占事务 + 异步写队列）
 option(RUOYI_USE_PG_DRIVER "使用自研 drogon_pg_driver 替代官方 libpq" OFF)
+
+# ── MySQL/MariaDB 同步后端（可选，与 PG 后端二选一）──────────────
+# ON 时 DatabaseService.h 分发到 DatabaseServiceMysql.h，
+# 运行时由 config.json database.type=mysql/mariadb 选用；
+# 依赖 libmariadb / libmysqlclient（apt: libmariadb-dev / libmysqlclient-dev，
+#        msys2: mingw-w64-ucrt-x86_64-mariadb-connector-c）
+option(RUOYI_DB_MYSQL "使用 MySQL/MariaDB 同步后端（替代 PostgreSQL）" OFF)
+set(MYSQL_INCLUDE_DIR "" CACHE PATH "mysql.h 所在目录")
+if(RUOYI_DB_MYSQL)
+    if(NOT MYSQL_INCLUDE_DIR)
+        find_path(MYSQL_INCLUDE_DIR NAMES mysql.h)
+    endif()
+    if(NOT MYSQL_INCLUDE_DIR)
+        find_path(MYSQL_INCLUDE_DIR NAMES mysql.h PATH_SUFFIXES mysql mariadb)
+    endif()
+    if(NOT MYSQL_INCLUDE_DIR)
+        message(FATAL_ERROR "RUOYI_DB_MYSQL=ON 但找不到 mysql.h（安装 libmariadb-dev / libmysqlclient-dev）")
+    endif()
+    if(NOT MARIADB_LIB)
+        find_library(MARIADB_LIB NAMES mariadb libmariadb mariadbclient libmariadbclient mysqlclient libmysqlclient)
+    endif()
+    if(NOT MARIADB_LIB)
+        message(FATAL_ERROR "RUOYI_DB_MYSQL=ON 但找不到 mysql/mariadb 客户端库")
+    endif()
+    add_compile_definitions(RUOYI_DB_MYSQL=1)
+    message(STATUS "DatabaseService: MySQL backend ENABLED -> ${MYSQL_INCLUDE_DIR} / ${MARIADB_LIB}")
+endif()
 if(RUOYI_USE_PG_DRIVER)
     set(_drogon_pg_dir "${CMAKE_CURRENT_SOURCE_DIR}/src/third_party/drogon_pg_driver")
     if(NOT EXISTS "${_drogon_pg_dir}/CMakeLists.txt")
@@ -462,6 +489,7 @@ if(WIN32)
         ${VCPKG_INCLUDE_DIR}
         ${POSTGRESQL_INCLUDE_DIR}
         ${TANGSENGDAODAO_INCLUDE_DIR}
+        $<$<BOOL:${RUOYI_DB_MYSQL}>:${MYSQL_INCLUDE_DIR}>
     )
     target_compile_definitions(${PROJECT_NAME} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX DROGON_STATIC_DEFINE TRANTOR_STATIC_DEFINE JSONCPP_STATIC_DEFINE)
     if(RUOYI_SQLITE3MC_ENABLED)
@@ -476,6 +504,7 @@ else()
         /usr/local/include
         /usr/include
         /usr/include/postgresql
+        $<$<BOOL:${RUOYI_DB_MYSQL}>:${MYSQL_INCLUDE_DIR}>
     )
     if(RUOYI_SQLITE3MC_ENABLED)
         target_compile_definitions(${PROJECT_NAME} PRIVATE HAVE_SQLCIPHER=1)
@@ -663,6 +692,7 @@ else()
         ${TRANTOR_LIB}
         ${PQ_LIB}
         ${HIREDIS_LIB}
+        $<$<BOOL:${RUOYI_DB_MYSQL}>:${MARIADB_LIB}>
         $<IF:$<BOOL:${RUOYI_SQLITE3MC_ENABLED}>,sqlite3mc,${SQLITE3_LIB}>
         ${JSONCPP_LIBRARIES}
         ${CURL_LIB}
@@ -722,10 +752,11 @@ endif()
 install(TARGETS ${PROJECT_NAME} watchdog
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
 )
-install(TARGETS sqlite_cipher_tool
-    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
-    OPTIONAL
-)
+if(TARGET sqlite_cipher_tool)
+    install(TARGETS sqlite_cipher_tool
+        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    )
+endif()
 # 配置文件：仅安装模板，不安装含密码的 config.json
 install(FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/build-nginx/config.template.json"
