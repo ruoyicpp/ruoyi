@@ -221,10 +221,21 @@ inline bool isGmPasswordHash(const std::string &encoded) {
 // 密钥必须恰好 16 字节
 // ════════════════════════════════════════════════════════════════════════════
 
+// 部分发行版（Debian/Ubuntu）的 OpenSSL 头文件不导出 EVP_sm4_* 符号，
+// 统一改用 EVP_get_cipherbyname 按名字获取，编译期零依赖、运行期按 provider 决定可用性
+namespace detail {
+inline const EVP_CIPHER *sm4CbcCipher() {
+    static const EVP_CIPHER *c = EVP_get_cipherbyname("SM4-CBC");
+    return c;
+}
+} // namespace detail
+
 inline std::string sm4Encrypt(const std::string &plaintext, const std::string &key16) {
 #if OPENSSL_VERSION_NUMBER < 0x10101000L
     throw std::runtime_error("GmCrypto: SM4 requires OpenSSL >= 1.1.1");
 #else
+    const EVP_CIPHER *cipher = detail::sm4CbcCipher();
+    if (!cipher) throw std::runtime_error("GmCrypto SM4: cipher unavailable (OpenSSL provider lacks SM4)");
     if (key16.size() != 16) throw std::runtime_error("GmCrypto SM4: key must be 16 bytes");
     unsigned char iv[16];
     RAND_bytes(iv, sizeof(iv));
@@ -232,7 +243,7 @@ inline std::string sm4Encrypt(const std::string &plaintext, const std::string &k
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
     if (!ctx) throw std::runtime_error("GmCrypto SM4: CTX alloc failed");
 
-    if (EVP_EncryptInit_ex(ctx, EVP_sm4_cbc(), nullptr,
+    if (EVP_EncryptInit_ex(ctx, cipher, nullptr,
                            (const unsigned char*)key16.data(), iv) != 1) {
         EVP_CIPHER_CTX_free(ctx);
         throw std::runtime_error("GmCrypto SM4: init failed: " + detail::drainErrors());
@@ -259,6 +270,8 @@ inline std::string sm4Decrypt(const std::string &b64cipher, const std::string &k
 #else
     if (key16.size() != 16) throw std::runtime_error("GmCrypto SM4: key must be 16 bytes");
     auto blob = detail::fromBase64(b64cipher);
+    const EVP_CIPHER *cipher = detail::sm4CbcCipher();
+    if (!cipher) throw std::runtime_error("GmCrypto SM4: cipher unavailable (OpenSSL provider lacks SM4)");
     if (blob.size() < 17) throw std::runtime_error("GmCrypto SM4: ciphertext too short");
 
     unsigned char *iv = blob.data();
@@ -268,7 +281,7 @@ inline std::string sm4Decrypt(const std::string &b64cipher, const std::string &k
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
     if (!ctx) throw std::runtime_error("GmCrypto SM4: CTX alloc failed");
 
-    if (EVP_DecryptInit_ex(ctx, EVP_sm4_cbc(), nullptr,
+    if (EVP_DecryptInit_ex(ctx, cipher, nullptr,
                            (const unsigned char*)key16.data(), iv) != 1) {
         EVP_CIPHER_CTX_free(ctx);
         throw std::runtime_error("GmCrypto SM4: init failed: " + detail::drainErrors());
