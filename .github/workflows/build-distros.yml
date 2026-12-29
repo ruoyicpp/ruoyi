@@ -212,13 +212,13 @@ jobs:
           cp build/ruoyi-cpp dist/
           cp build/watchdog dist/ 2>/dev/null || true
           cp config.json dist/config.example.json 2>/dev/null || true
-          tar -czf ruoyi-cpp-ubuntu2404.tar.gz -C dist .
+          tar -czf ruoyi-cpp-ubuntu-24.04.tar.gz -C dist .
 
       - uses: actions/upload-artifact@v4
         if: matrix.image == 'ubuntu:24.04'
         with:
-          name: ruoyi-cpp-ubuntu2404
-          path: ruoyi-cpp-ubuntu2404.tar.gz
+          name: ruoyi-cpp-ubuntu-24.04
+          path: ruoyi-cpp-ubuntu-24.04.tar.gz
           if-no-files-found: error
 
   # ─────────────────────────────────────────────────────────────────────────
@@ -401,5 +401,5 @@ jobs:
           prerelease: true
           generate_release_notes: true
           files: |
-            artifacts/ruoyi-cpp-ubuntu2404/*.tar.gz
+            artifacts/ruoyi-cpp-ubuntu-24.04/*.tar.gz
             artifacts/ruoyi-watchdog-linux-x86_64/ruoyi-watchdog
