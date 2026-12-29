@@ -1,0 +1,175 @@
+name: Multi-Distro Build
+
+# 在多种 Linux 发行版容器 + Windows 上构建项目。
+# 依赖策略：CI 内从源码编译 drogon v1.9.14（含 trantor 子模块）安装到 /usr/local，
+# 然后用系统包管理器安装其余依赖，再构建本项目。
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+env:
+  DROGON_TAG: v1.9.14   # 与项目兼容的 drogon 版本，如需升级改这里
+
+jobs:
+  # ─────────────────────────────────────────────────────────────────────────
+  # Linux 多发行版矩阵：直接用发行版官方容器镜像跑，
+  # 每个 job 在对应发行版的用户态里装包 + 编译，最接近真实部署环境。
+  # ─────────────────────────────────────────────────────────────────────────
+  build-linux:
+    name: Build / ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:24.04
+            pm: apt
+            pkgs: >-
+              build-essential cmake pkg-config git make
+              libssl-dev libjsoncpp-dev libpq-dev libsqlite3-dev
+              libhiredis-dev zlib1g-dev uuid-dev libcurl4-openssl-dev
+              libbrotli-dev libc-ares-dev
+          - image: debian:12
+            pm: apt
+            pkgs: >-
+              build-essential cmake pkg-config git make
+              libssl-dev libjsoncpp-dev libpq-dev libsqlite3-dev
+              libhiredis-dev zlib1g-dev uuid-dev libcurl4-openssl-dev
+              libbrotli-dev libc-ares-dev
+          - image: fedora:40
+            pm: dnf
+            pkgs: >-
+              gcc-c++ cmake make pkgconf-pkg-config git
+              openssl-devel jsoncpp-devel libpq-devel sqlite-devel
+              hiredis-devel zlib-devel libuuid-devel libcurl-devel
+              brotli-devel c-ares-devel
+          - image: archlinux:latest
+            pm: pacman
+            pkgs: >-
+              base-devel cmake git
+              openssl jsoncpp postgresql-libs sqlite
+              hiredis zlib util-linux-libs curl brotli c-ares
+
+    container:
+      image: ${{ matrix.image }}
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies (${{ matrix.pm }})
+        run: |
+          case "${{ matrix.pm }}" in
+            apt)
+              apt-get update
+              apt-get install -y --no-install-recommends ${{ matrix.pkgs }}
+              ;;
+            dnf)
+              dnf install -y ${{ matrix.pkgs }}
+              ;;
+            pacman)
+              pacman -Syu --noconfirm --needed archlinux-keyring || true
+              pacman -Sy --noconfirm --needed ${{ matrix.pkgs }}
+              ;;
+          esac
+
+      - name: Build & install Drogon ${{ env.DROGON_TAG }}
+        run: |
+          git clone --depth 1 --branch "${{ env.DROGON_TAG }}" \
+            --recursive https://github.com/drogonframework/drogon.git /tmp/drogon
+          cmake -S /tmp/drogon -B /tmp/drogon/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_EXAMPLES=OFF -DBUILD_CTL=OFF \
+            -DCMAKE_INSTALL_PREFIX=/usr/local
+          cmake --build /tmp/drogon/build --parallel "$(nproc)"
+          cmake --install /tmp/drogon/build
+          ldconfig || true
+
+      - name: Configure project
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DRUOYI_USE_MINIO_CPP=OFF \
+            -DRUOYI_USE_GRPC_CAPTCHA=OFF \
+            -DRUOYI_DEV_BYPASS_LICENSE=ON
+
+      - name: Build
+        run: cmake --build build --parallel "$(nproc)"
+
+      - name: Smoke check binary
+        run: |
+          find build -maxdepth 1 -type f -executable -name 'ruoyi-cpp*' -ls
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Windows 构建（best-effort）
+  # 项目 Windows 侧依赖 MSYS2 UCRT64 工具链 + 预编译 drogon。
+  # CI 里用 msys2 shell 现场装 ucrt64 工具链并从源码编译 drogon。
+  # 若失败不阻塞 Linux 结果（continue-on-error），稳定后可去掉。
+  # ─────────────────────────────────────────────────────────────────────────
+  build-windows:
+    name: Build / windows-latest (msys2 ucrt64)
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSYS2 UCRT64 toolchain
+        shell: msys2 {0}
+        run: |
+          pacman -Syu --noconfirm --needed
+          pacman -S --noconfirm --needed \
+            base-devel cmake git \
+            mingw-w64-ucrt-x86_64-toolchain \
+            mingw-w64-ucrt-x86_64-openssl \
+            mingw-w64-ucrt-x86_64-jsoncpp \
+            mingw-w64-ucrt-x86_64-postgresql \
+            mingw-w64-ucrt-x86_64-sqlite3 \
+            mingw-w64-ucrt-x86_64-hiredis \
+            mingw-w64-ucrt-x86_64-zlib \
+            mingw-w64-ucrt-x86_64-curl \
+            mingw-w64-ucrt-x86_64-brotli \
+            mingw-w64-ucrt-x86_64-c-ares \
+            mingw-w64-ucrt-x86_64-util-linux
+
+      - name: Build & install Drogon (ucrt64)
+        shell: msys2 {0}
+        run: |
+          git clone --depth 1 --branch "${{ env.DROGON_TAG }}" \
+            --recursive https://github.com/drogonframework/drogon.git ~/drogon
+          cd ~/drogon
+          cmake -B build -G "MinGW Makefiles" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/ucrt64 \
+            -DBUILD_EXAMPLES=OFF -DBUILD_CTL=OFF
+          cmake --build build --parallel "$(nproc)"
+          cmake --install build
+
+      - name: Configure project (ucrt64 paths)
+        shell: msys2 {0}
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          cmake -S . -B build -G "MinGW Makefiles" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMSYS_PREFIX="C:/msys64/ucrt64" \
+            -DDROGON_INSTALL_PREFIX="C:/msys64/ucrt64" \
+            -DTANGSENGDAODAO_DLL_PATH="C:/nonexistent" \
+            -DRUOYI_USE_MINIO_CPP=OFF \
+            -DRUOYI_USE_GRPC_CAPTCHA=OFF \
+            -DRUOYI_DEV_BYPASS_LICENSE=ON
+
+      - name: Build project
+        shell: msys2 {0}
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          cmake --build build --parallel "$(nproc)"
+
+      - name: Smoke check binary
+        shell: msys2 {0}
+        run: |
+          find build -maxdepth 1 -type f -name 'ruoyi-cpp*.exe' -ls
