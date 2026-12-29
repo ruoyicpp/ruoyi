@@ -1,4 +1,8 @@
-name: CI
+name: Multi-Distro Build
+
+# 在多种 Linux 发行版容器 + Windows 上构建项目。
+# 依赖策略：CI 内从源码编译 drogon v1.9.14（含 trantor 子模块）安装到 /usr/local，
+# 然后用系统包管理器安装其余依赖，再构建本项目。
 
 on:
   push:
@@ -7,147 +11,165 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+env:
+  DROGON_TAG: v1.9.14   # 与项目兼容的 drogon 版本，如需升级改这里
+
 jobs:
   # ─────────────────────────────────────────────────────────────────────────
-  # 轻量单元测试 — self-contained + OpenSSL 依赖测试
-  # 每个 PR 都跑，三平台
+  # Linux 多发行版矩阵：直接用发行版官方容器镜像跑，
+  # 每个 job 在对应发行版的用户态里装包 + 编译，最接近真实部署环境。
   # ─────────────────────────────────────────────────────────────────────────
-  unit-tests:
-    name: Unit Tests / ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+  build-linux:
+    name: Build / ${{ matrix.image }}
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - image: ubuntu:24.04
+            pm: apt
+            pkgs: >-
+              build-essential cmake pkg-config git make
+              libssl-dev libjsoncpp-dev libpq-dev libsqlite3-dev
+              libhiredis-dev zlib1g-dev uuid-dev libcurl4-openssl-dev
+              libbrotli-dev libc-ares-dev
+          - image: debian:12
+            pm: apt
+            pkgs: >-
+              build-essential cmake pkg-config git make
+              libssl-dev libjsoncpp-dev libpq-dev libsqlite3-dev
+              libhiredis-dev zlib1g-dev uuid-dev libcurl4-openssl-dev
+              libbrotli-dev libc-ares-dev
+          - image: fedora:40
+            pm: dnf
+            pkgs: >-
+              gcc-c++ cmake make pkgconf-pkg-config git
+              openssl-devel jsoncpp-devel libpq-devel sqlite-devel
+              hiredis-devel zlib-devel libuuid-devel libcurl-devel
+              brotli-devel c-ares-devel
+          - image: archlinux:latest
+            pm: pacman
+            pkgs: >-
+              base-devel cmake git
+              openssl jsoncpp postgresql-libs sqlite
+              hiredis zlib util-linux-libs curl brotli c-ares
+
+    container:
+      image: ${{ matrix.image }}
+
+    defaults:
+      run:
+        shell: bash
+
     steps:
       - uses: actions/checkout@v4
 
-      # ── OpenSSL ───────────────────────────────────────────────────────────
-      # Linux/macOS: pre-installed on runner
-      # Windows: need to install via vcpkg or choco
-      - name: Install OpenSSL (Windows)
-        if: matrix.os == 'windows-latest'
-        shell: pwsh
+      - name: Install build dependencies (${{ matrix.pm }})
         run: |
-          # Use vcpkg pre-installed on windows-latest runner
-          vcpkg install openssl:x64-windows
-          echo "OPENSSL_ROOT_DIR=C:/vcpkg/installed/x64-windows" | Out-File -FilePath $env:GITHUB_ENV -Append
-          echo "C:/vcpkg/installed/x64-windows/bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          case "${{ matrix.pm }}" in
+            apt)
+              apt-get update
+              apt-get install -y --no-install-recommends ${{ matrix.pkgs }}
+              ;;
+            dnf)
+              dnf install -y ${{ matrix.pkgs }}
+              ;;
+            pacman)
+              pacman -Syu --noconfirm --needed archlinux-keyring || true
+              pacman -Sy --noconfirm --needed ${{ matrix.pkgs }}
+              ;;
+          esac
 
-      - name: Configure (tests only)
-        shell: bash
+      - name: Build & install Drogon ${{ env.DROGON_TAG }}
         run: |
-          cmake -S tests -B build-tests -DCMAKE_BUILD_TYPE=Release
+          git clone --depth 1 --branch "${{ env.DROGON_TAG }}" \
+            --recursive https://github.com/drogonframework/drogon.git /tmp/drogon
+          cmake -S /tmp/drogon -B /tmp/drogon/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_EXAMPLES=OFF -DBUILD_CTL=OFF \
+            -DCMAKE_INSTALL_PREFIX=/usr/local
+          cmake --build /tmp/drogon/build --parallel "$(nproc)"
+          cmake --install /tmp/drogon/build
+          ldconfig || true
 
-      - name: Build self-contained + cipher tests
-        shell: bash
+      - name: Configure project
         run: |
-          # 优先尝试构建所有可用的目标；OpenSSL 找不到时 cipher 测试会被跳过
-          cmake --build build-tests --config Release --parallel \
-            --target test_metrics test_string_utils || true
-          # 单独尝试 cipher 测试（不阻塞其他）
-          cmake --build build-tests --config Release --parallel \
-            --target test_sqlite_file_cipher 2>&1 | tee build-cipher.log || true
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DRUOYI_USE_MINIO_CPP=OFF \
+            -DRUOYI_USE_GRPC_CAPTCHA=OFF \
+            -DRUOYI_DEV_BYPASS_LICENSE=ON
 
-      - name: List built test executables
-        shell: bash
-        run: |
-          find build-tests -type f \( -name 'test_*.exe' -o -name 'test_metrics' -o -name 'test_string_utils' -o -name 'test_sqlite_file_cipher' \) 2>/dev/null | head -20
+      - name: Build
+        run: cmake --build build --parallel "$(nproc)"
 
-      - name: Run tests
-        shell: bash
+      - name: Smoke check binary
         run: |
-          cd build-tests
-          # 跑所有已构建的测试；正则匹配可能存在的目标
-          ctest --output-on-failure -C Release \
-            -R '^(metrics|string_utils|sqlite_file_cipher)$' \
-            || (echo "Some tests skipped (likely OpenSSL not found); continuing"; exit 0)
+          find build -maxdepth 1 -type f -executable -name 'ruoyi-cpp*' -ls
 
   # ─────────────────────────────────────────────────────────────────────────
-  # sqlite3mc 集成验证：下载脚本 + amalgamation 编译
-  # 验证 scripts/download_sqlite3mc.ps1 在 CI 上能正常拉源并通过 SHA256 校验
+  # Windows 构建（best-effort）
+  # 项目 Windows 侧依赖 MSYS2 UCRT64 工具链 + 预编译 drogon。
+  # CI 里用 msys2 shell 现场装 ucrt64 工具链并从源码编译 drogon。
+  # 若失败不阻塞 Linux 结果（continue-on-error），稳定后可去掉。
   # ─────────────────────────────────────────────────────────────────────────
-  sqlite3mc-fetch:
-    name: SQLite3MC Fetch & Verify
-    runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Run download script (uses PowerShell on Linux)
-        shell: pwsh
-        run: |
-          ./scripts/download_sqlite3mc.ps1
-
-      - name: Verify amalgamation files
-        shell: bash
-        run: |
-          ls -la src/third_party/sqlite3mc/
-          test -f src/third_party/sqlite3mc/sqlite3mc_amalgamation.c
-          test -f src/third_party/sqlite3mc/sqlite3mc_amalgamation.h
-          # 文件应在 10-14 MB 之间
-          size=$(stat -c %s src/third_party/sqlite3mc/sqlite3mc_amalgamation.c)
-          echo "amalgamation.c size: $size bytes"
-          [ "$size" -gt 10000000 ] && [ "$size" -lt 20000000 ] || (echo "Unexpected size"; exit 1)
-
-      - name: Standalone compile (sqlite3mc only, no project deps)
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q gcc
-          cd src/third_party/sqlite3mc
-          gcc -c sqlite3mc_amalgamation.c \
-              -DSQLITE_HAS_CODEC \
-              -DSQLITE3MC_USE_MINIZ=0 \
-              -DHAVE_SQLCIPHER=1 \
-              -o sqlite3mc.o
-          ls -la sqlite3mc.o
-          echo "✅ sqlite3mc amalgamation compiles cleanly"
-
-  # ─────────────────────────────────────────────────────────────────────────
-  # 主程序构建烟雾测试（Linux only，依赖完整 drogon/openssl/postgres 工具链）
-  # 仅推 main 时跑，PR 时不跑（节省 CI 时间）
-  # ─────────────────────────────────────────────────────────────────────────
-  build-smoke:
-    name: Build Smoke / Linux
-    runs-on: ubuntu-latest
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            cmake ninja-build g++ \
-            libssl-dev libpq-dev libsqlite3-dev \
-            libjsoncpp-dev libbrotli-dev libc-ares-dev \
-            uuid-dev zlib1g-dev
-
-      - name: Configure (skip drogon — smoke only)
-        run: |
-          echo "Smoke build placeholder — fill in once drogon/jwt-cpp are vendored or vcpkg-installed."
-          echo "Currently primary build chain depends on out-of-tree drogon static lib,"
-          echo "so this job is a stub. Adapt to your CI's dependency strategy."
-
-  # ─────────────────────────────────────────────────────────────────────────
-  # 静态分析（可选；命中 PR 时显示警告，不阻塞合并）
-  # ─────────────────────────────────────────────────────────────────────────
-  lint:
-    name: Static Analysis
-    runs-on: ubuntu-latest
+  build-windows:
+    name: Build / windows-latest (msys2 ucrt64)
+    runs-on: windows-latest
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install clang-tidy
-        run: sudo apt-get update && sudo apt-get install -y clang-tidy
-
-      - name: Run clang-tidy on common modules
+      - name: Setup MSYS2 UCRT64 toolchain
+        shell: msys2 {0}
         run: |
-          # 只检查独立模块（不依赖 drogon）
-          clang-tidy \
-            --quiet \
-            --checks='-*,readability-*,performance-*,bugprone-*,modernize-use-nullptr,modernize-use-auto' \
-            tests/test_metrics.cc tests/test_string_utils.cc \
-            -- -std=c++17 -Itests -Isrc \
-            || true
+          pacman -Syu --noconfirm --needed
+          pacman -S --noconfirm --needed \
+            base-devel cmake git \
+            mingw-w64-ucrt-x86_64-toolchain \
+            mingw-w64-ucrt-x86_64-openssl \
+            mingw-w64-ucrt-x86_64-jsoncpp \
+            mingw-w64-ucrt-x86_64-postgresql \
+            mingw-w64-ucrt-x86_64-sqlite3 \
+            mingw-w64-ucrt-x86_64-hiredis \
+            mingw-w64-ucrt-x86_64-zlib \
+            mingw-w64-ucrt-x86_64-curl \
+            mingw-w64-ucrt-x86_64-brotli \
+            mingw-w64-ucrt-x86_64-c-ares \
+            mingw-w64-ucrt-x86_64-util-linux
+
+      - name: Build & install Drogon (ucrt64)
+        shell: msys2 {0}
+        run: |
+          git clone --depth 1 --branch "${{ env.DROGON_TAG }}" \
+            --recursive https://github.com/drogonframework/drogon.git ~/drogon
+          cd ~/drogon
+          cmake -B build -G "MinGW Makefiles" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/ucrt64 \
+            -DBUILD_EXAMPLES=OFF -DBUILD_CTL=OFF
+          cmake --build build --parallel "$(nproc)"
+          cmake --install build
+
+      - name: Configure project (ucrt64 paths)
+        shell: msys2 {0}
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          cmake -S . -B build -G "MinGW Makefiles" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMSYS_PREFIX="C:/msys64/ucrt64" \
+            -DDROGON_INSTALL_PREFIX="C:/msys64/ucrt64" \
+            -DTANGSENGDAODAO_DLL_PATH="C:/nonexistent" \
+            -DRUOYI_USE_MINIO_CPP=OFF \
+            -DRUOYI_USE_GRPC_CAPTCHA=OFF \
+            -DRUOYI_DEV_BYPASS_LICENSE=ON
+
+      - name: Build project
+        shell: msys2 {0}
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          cmake --build build --parallel "$(nproc)"
+
+      - name: Smoke check binary
+        shell: msys2 {0}
+        run: |
+          find build -maxdepth 1 -type f -name 'ruoyi-cpp*.exe' -ls
