@@ -552,10 +552,13 @@
 
 // ── IM 即时通讯 ──────────────────────────────────────────────────
 // 【IM系统】— 唐僧叨叨 CGO DLL 集成（运行时动态加载）
+// 由 CMake 选项 RUOYI_WITH_IM 控制（需要 src/im 源码与唐僧叨叨 DLL）
+#ifdef RUOYI_WITH_IM
 #include "im/TangSengDaoDaoWrapper.h"  ///< IM 系统 C++ 包装类（单例）
 #include "im/ImProxy.h"                ///< IM 系统代理（生命周期管理）
 #include "im/ImCtrl.h"                 ///< IM HTTP 控制器（RESTful API）
 #include "im/ImPublicCtrl.h"           ///< IM 公开控制器（无需认证）
+#endif
 
 /// @}
 
