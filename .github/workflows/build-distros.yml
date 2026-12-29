@@ -128,8 +128,8 @@ jobs:
   # 若失败不阻塞 Linux 结果（continue-on-error），稳定后可去掉。
   # ─────────────────────────────────────────────────────────────────────────
   build-windows:
-    name: Build / windows-latest (msys2 ucrt64)
-    runs-on: windows-latest
+    name: Build / windows-2022 (msys2 ucrt64)
+    runs-on: windows-2022
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
