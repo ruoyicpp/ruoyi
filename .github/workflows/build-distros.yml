@@ -1,7 +1,7 @@
 name: Multi-Distro Build
 
 # 在多种 Linux 发行版容器 + Windows 上构建项目。
-# 依赖策略：CI 内从源码编译 drogon v1.9.14（含 trantor 子模块）安装到 /usr/local，
+# 依赖策略：CI 内从源码编译 drogon v1.9.13（含 trantor 子模块）安装到 /usr/local，
 # 然后用系统包管理器安装其余依赖，再构建本项目。
 
 on:
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 env:
-  DROGON_TAG: v1.9.14   # 与项目兼容的 drogon 版本，如需升级改这里
+  DROGON_TAG: v1.9.13   # 与项目兼容的 drogon 版本，如需升级改这里
 
 jobs:
   # ─────────────────────────────────────────────────────────────────────────
@@ -29,28 +29,28 @@ jobs:
           - image: ubuntu:24.04
             pm: apt
             pkgs: >-
-              build-essential cmake pkg-config git make
+              build-essential cmake pkg-config git make ca-certificates
               libssl-dev libjsoncpp-dev libpq-dev libsqlite3-dev
               libhiredis-dev zlib1g-dev uuid-dev libcurl4-openssl-dev
               libbrotli-dev libc-ares-dev
           - image: debian:12
             pm: apt
             pkgs: >-
-              build-essential cmake pkg-config git make
+              build-essential cmake pkg-config git make ca-certificates
               libssl-dev libjsoncpp-dev libpq-dev libsqlite3-dev
               libhiredis-dev zlib1g-dev uuid-dev libcurl4-openssl-dev
               libbrotli-dev libc-ares-dev
           - image: fedora:40
             pm: dnf
             pkgs: >-
-              gcc-c++ cmake make pkgconf-pkg-config git
+              gcc-c++ cmake make pkgconf-pkg-config git ca-certificates
               openssl-devel jsoncpp-devel libpq-devel sqlite-devel
               hiredis-devel zlib-devel libuuid-devel libcurl-devel
               brotli-devel c-ares-devel
           - image: archlinux:latest
             pm: pacman
             pkgs: >-
-              base-devel cmake git
+              base-devel cmake git ca-certificates
               openssl jsoncpp postgresql-libs sqlite
               hiredis zlib util-linux-libs curl brotli c-ares
 
@@ -82,6 +82,14 @@ jobs:
 
       - name: Build & install Drogon ${{ env.DROGON_TAG }}
         run: |
+          # 兜底：确保 CA 证书存在（极简容器可能缺）
+          if [ ! -f /etc/ssl/certs/ca-certificates.crt ]; then
+            case "${{ matrix.pm }}" in
+              apt)    apt-get update -qq && apt-get install -y -qq ca-certificates ;;
+              dnf)    dnf install -y -q ca-certificates ;;
+              pacman) pacman -Sy --noconfirm ca-certificates ;;
+            esac
+          fi
           git clone --depth 1 --branch "${{ env.DROGON_TAG }}" \
             --recursive https://github.com/drogonframework/drogon.git /tmp/drogon
           cmake -S /tmp/drogon -B /tmp/drogon/build \
