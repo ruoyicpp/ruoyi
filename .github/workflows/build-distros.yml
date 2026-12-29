@@ -134,66 +134,103 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup MSYS2 UCRT64 toolchain
-        shell: msys2 {0}
+      # GitHub windows 镜像不保证预装 MSYS2，shell: msys2 会直接报
+      # "msys2: command not found"。改用 Git Bash 显式调 msys2 的 bash，
+      # 缺失时从官方 release 自动安装到 C:\msys64。
+      - name: Ensure MSYS2 installed
+        shell: bash
         run: |
-          pacman -Syu --noconfirm --needed
-          pacman -S --noconfirm --needed \
-            base-devel cmake git \
-            mingw-w64-ucrt-x86_64-toolchain \
-            mingw-w64-ucrt-x86_64-openssl \
-            mingw-w64-ucrt-x86_64-jsoncpp \
-            mingw-w64-ucrt-x86_64-postgresql \
-            mingw-w64-ucrt-x86_64-sqlite3 \
-            mingw-w64-ucrt-x86_64-hiredis \
-            mingw-w64-ucrt-x86_64-zlib \
-            mingw-w64-ucrt-x86_64-curl \
-            mingw-w64-ucrt-x86_64-brotli \
-            mingw-w64-ucrt-x86_64-c-ares \
-            mingw-w64-ucrt-x86_64-util-linux \
-            mingw-w64-ucrt-x86_64-nlohmann-json
+          if [ ! -x /c/msys64/usr/bin/bash.exe ]; then
+            URL=$(curl -sL https://api.github.com/repos/msys2/msys2-installer/releases/latest \
+              | grep -o '"browser_download_url": *"[^"]*msys2-x86_64-[^"]*\.exe"' \
+              | head -1 | cut -d'"' -f4)
+            echo "Installing MSYS2 from: $URL"
+            curl -L -o "$RUNNER_TEMP/msys2.exe" "$URL"
+            "$RUNNER_TEMP/msys2.exe" in --confirm-command --accept-messages --accept-unknown-options
+          fi
+          /c/msys64/usr/bin/bash.exe --version
+
+      - name: Setup MSYS2 UCRT64 toolchain
+        shell: bash
+        run: |
+          MSYSTEM=UCRT64 /c/msys64/usr/bin/bash.exe -lc '
+            set -e
+            pacman -Syu --noconfirm --needed
+            pacman -S --noconfirm --needed \
+              base-devel cmake git \
+              mingw-w64-ucrt-x86_64-toolchain \
+              mingw-w64-ucrt-x86_64-openssl \
+              mingw-w64-ucrt-x86_64-jsoncpp \
+              mingw-w64-ucrt-x86_64-postgresql \
+              mingw-w64-ucrt-x86_64-sqlite3 \
+              mingw-w64-ucrt-x86_64-hiredis \
+              mingw-w64-ucrt-x86_64-zlib \
+              mingw-w64-ucrt-x86_64-curl \
+              mingw-w64-ucrt-x86_64-brotli \
+              mingw-w64-ucrt-x86_64-c-ares \
+              mingw-w64-ucrt-x86_64-util-linux \
+              mingw-w64-ucrt-x86_64-nlohmann-json
+          '
 
       - name: Fetch jwt-cpp headers (ucrt64)
-        shell: msys2 {0}
+        shell: bash
         run: |
-          git clone --depth 1 https://github.com/Thalhammer/jwt-cpp.git /tmp/jwt-cpp
-          mkdir -p /ucrt64/include
-          cp -r /tmp/jwt-cpp/include/jwt-cpp /ucrt64/include/
+          MSYSTEM=UCRT64 /c/msys64/usr/bin/bash.exe -lc '
+            set -e
+            git clone --depth 1 https://github.com/Thalhammer/jwt-cpp.git /tmp/jwt-cpp
+            mkdir -p /ucrt64/include
+            cp -r /tmp/jwt-cpp/include/jwt-cpp /ucrt64/include/
+          '
 
       - name: Build & install Drogon (ucrt64)
-        shell: msys2 {0}
+        shell: bash
         run: |
-          git clone --depth 1 --branch "${{ env.DROGON_TAG }}" \
-            --recursive https://github.com/drogonframework/drogon.git ~/drogon
-          cd ~/drogon
-          cmake -B build -G "MinGW Makefiles" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX=/ucrt64 \
-            -DBUILD_EXAMPLES=OFF -DBUILD_CTL=OFF
-          cmake --build build --parallel "$(nproc)"
-          cmake --install build
+          MSYSTEM=UCRT64 /c/msys64/usr/bin/bash.exe -lc '
+            set -e
+            git clone --depth 1 --branch "'"${{ env.DROGON_TAG }}"'" \
+              --recursive https://github.com/drogonframework/drogon.git ~/drogon
+            cd ~/drogon
+            cmake -B build -G "MinGW Makefiles" \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX=/ucrt64 \
+              -DBUILD_EXAMPLES=OFF -DBUILD_CTL=OFF
+            cmake --build build --parallel "$(nproc)"
+            cmake --install build
+          '
 
       - name: Configure project (ucrt64 paths)
-        shell: msys2 {0}
+        shell: bash
         run: |
-          cd "$GITHUB_WORKSPACE"
-          cmake -S . -B build -G "MinGW Makefiles" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DMSYS_PREFIX="C:/msys64/ucrt64" \
-            -DJWT_CPP_INCLUDE="C:/msys64/ucrt64/include" \
-            -DDROGON_INSTALL_PREFIX="C:/msys64/ucrt64" \
-            -DTANGSENGDAODAO_DLL_PATH="C:/nonexistent" \
-            -DRUOYI_USE_MINIO_CPP=OFF \
-            -DRUOYI_USE_GRPC_CAPTCHA=OFF \
-            -DRUOYI_DEV_BYPASS_LICENSE=ON
+          WS=$(cygpath -u "$GITHUB_WORKSPACE")
+          MSYSTEM=UCRT64 /c/msys64/usr/bin/bash.exe -lc '
+            set -e
+            cd "'"$WS"'"
+            cmake -S . -B build -G "MinGW Makefiles" \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DMSYS_PREFIX="C:/msys64/ucrt64" \
+              -DJWT_CPP_INCLUDE="C:/msys64/ucrt64/include" \
+              -DDROGON_INSTALL_PREFIX="C:/msys64/ucrt64" \
+              -DTANGSENGDAODAO_DLL_PATH="C:/nonexistent" \
+              -DRUOYI_USE_MINIO_CPP=OFF \
+              -DRUOYI_USE_GRPC_CAPTCHA=OFF \
+              -DRUOYI_DEV_BYPASS_LICENSE=ON
+          '
 
       - name: Build project
-        shell: msys2 {0}
+        shell: bash
         run: |
-          cd "$GITHUB_WORKSPACE"
-          cmake --build build --parallel "$(nproc)"
+          WS=$(cygpath -u "$GITHUB_WORKSPACE")
+          MSYSTEM=UCRT64 /c/msys64/usr/bin/bash.exe -lc '
+            set -e
+            cd "'"$WS"'"
+            cmake --build build --parallel "$(nproc)"
+          '
 
       - name: Smoke check binary
-        shell: msys2 {0}
+        shell: bash
         run: |
-          find build -maxdepth 1 -type f -name 'ruoyi-cpp*.exe' -ls
+          WS=$(cygpath -u "$GITHUB_WORKSPACE")
+          MSYSTEM=UCRT64 /c/msys64/usr/bin/bash.exe -lc '
+            cd "'"$WS"'"
+            find build -maxdepth 1 -type f -name "ruoyi-cpp*.exe" -ls
+          '
