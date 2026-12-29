@@ -102,6 +102,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <climits>
 #include <functional>
 #include <optional>
 #include <variant>

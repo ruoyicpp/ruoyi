@@ -78,23 +78,13 @@ jobs:
               openssl-devel jsoncpp-devel libpq-devel sqlite-devel
               hiredis-devel zlib-devel libuuid-devel libcurl-devel
               brotli-devel c-ares-devel nlohmann-json-devel
-          - image: centos:stream:9
+          - image: centos:stream9
             pm: dnf
             experimental: true
             pkgs: >-
               epel-release
               gcc-c++ cmake make pkgconf-pkg-config git ca-certificates
               openssl-devel jsoncpp-devel libpq-devel sqlite-devel
-              hiredis-devel zlib-devel libuuid-devel libcurl-devel
-              brotli-devel c-ares-devel nlohmann-json-devel
-          - image: centos:7
-            pm: yum
-            experimental: true
-            pkgs: >-
-              centos-release-scl epel-release
-              devtoolset-11-bzip2 devtoolset-11-gcc devtoolset-11-gcc-c++
-              cmake3 make pkgconfig git ca-certificates
-              openssl-devel jsoncpp-devel postgresql-devel sqlite-devel
               hiredis-devel zlib-devel libuuid-devel libcurl-devel
               brotli-devel c-ares-devel nlohmann-json-devel
           - image: archlinux:latest
@@ -129,7 +119,7 @@ jobs:
       # opensuse 等极简镜像没有 tar，actions/checkout 解压会失败，先补装
       - name: Install tar (minimal images)
         if: matrix.pm == 'zypper'
-        run: zypper --non-interactive install -y tar
+        run: zypper --non-interactive install -y tar gzip
 
       - uses: actions/checkout@v4
 
@@ -149,21 +139,11 @@ jobs:
               apt-get install -y --no-install-recommends ${{ matrix.pkgs }}
               ;;
             dnf|yum)
-              # centos:7 已 EOL，镜像源迁移到 vault.centos.org
-              if [ "${{ matrix.image }}" = "centos:7" ]; then
-                sed -i -e 's|^mirrorlist=|#mirrorlist=|g' \
-                       -e 's|^#baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|g' \
-                       /etc/yum.repos.d/CentOS-*.repo
-                yum clean all
-              fi
+              # epel-release 先单独安装并刷新元数据，
+              # 否则同事务内 EPEL 包解析不到（Rocky/RHEL 需要）
+              ${{ matrix.pm }} install -y epel-release || true
+              ${{ matrix.pm }} makecache -y || true
               ${{ matrix.pm }} install -y ${{ matrix.pkgs }}
-              # centos:7：devtoolset-11 提供 gcc 11（默认 gcc 4.8 编不了 C++20），
-              # cmake3 → cmake 软链
-              if [ "${{ matrix.image }}" = "centos:7" ]; then
-                echo "/opt/rh/devtoolset-11/root/usr/bin" >> "$GITHUB_PATH"
-                export PATH="/opt/rh/devtoolset-11/root/usr/bin:$PATH"
-                ln -sf "$(command -v cmake3 || echo /usr/bin/cmake3)" /usr/local/bin/cmake
-              fi
               ;;
             pacman)
               pacman -Syu --noconfirm --needed archlinux-keyring || true
@@ -273,8 +253,7 @@ jobs:
               mingw-w64-ucrt-x86_64-curl \
               mingw-w64-ucrt-x86_64-brotli \
               mingw-w64-ucrt-x86_64-c-ares \
-              mingw-w64-ucrt-x86_64-util-linux \
-              mingw-w64-ucrt-x86_64-nlohmann-json \
+                mingw-w64-ucrt-x86_64-nlohmann-json \
               mingw-w64-ucrt-x86_64-mariadb-connector-c
           '
 

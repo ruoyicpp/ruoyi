@@ -738,6 +738,8 @@ add_executable(watchdog watchdog/watchdog.cc)
 target_compile_options(watchdog PRIVATE -std=c++17 -O2)
 if(MINGW)
     target_compile_options(watchdog PRIVATE -static-libgcc -static-libstdc++)
+else()
+    target_link_libraries(watchdog PRIVATE pthread)
 endif()
 
 # ── SQLite 加密工具（独立可执行文件）────────────────────────────
