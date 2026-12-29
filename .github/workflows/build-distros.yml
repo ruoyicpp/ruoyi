@@ -302,3 +302,38 @@ jobs:
             cd "'"$WS"'"
             find build -maxdepth 1 -type f -name "ruoyi-cpp*.exe" -ls
           '
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Rust 看门狗（watchdog-rs/）：独立 cargo 项目，单文件 + libc 依赖
+  # ─────────────────────────────────────────────────────────────────────────
+  build-watchdog-rs:
+    name: Build / watchdog-rs (rust stable)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: watchdog-rs -> target
+
+      - name: Build watchdog-rs
+        working-directory: watchdog-rs
+        run: cargo build --release --locked
+
+      - name: Smoke check binary
+        run: |
+          file watchdog-rs/target/release/ruoyi-watchdog
+          watchdog-rs/target/release/ruoyi-watchdog --version || true
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruoyi-watchdog-linux-x86_64
+          path: watchdog-rs/target/release/ruoyi-watchdog
+          if-no-files-found: error
