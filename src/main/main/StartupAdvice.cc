@@ -84,14 +84,30 @@ void registerStartupAdvice(AppContext& ctx) {
                     dbCfg.get("dbname", "ruoyi").asString(),
                     dbCfg.get("user", "root").asString(),
                     dbCfg.get("passwd", "").asString());
+#elif defined(RUOYI_DB_SOCI)
+                // SOCI 构建：mysql 走 soci::mysql backend
+                pgOk = DatabaseService::instance().connectMysql(
+                    dbCfg.get("host", "127.0.0.1").asString(),
+                    (unsigned int)dbCfg.get("port", 3306).asInt(),
+                    dbCfg.get("dbname", "ruoyi").asString(),
+                    dbCfg.get("user", "root").asString(),
+                    dbCfg.get("passwd", "").asString());
 #else
                 LOG_ERROR << "[MySQL] config.database.type=mysql 但当前构建未启用 "
                              "RUOYI_DB_MYSQL（cmake -DRUOYI_DB_MYSQL=ON），回退 SQLite";
                 pgOk = false;
 #endif
             } else {
-                // PostgreSQL 或其他类型，使用 PostgreSQL 驱动
-                pgOk = DatabaseService::instance().connect(buildDbConnStr(*cfgLoader, 5));
+#ifdef RUOYI_DB_SOCI
+                if (dbType == "sqlite") {
+                    // SOCI 构建：sqlite 由下方 connectSqlite + activateSqliteFallback 接管
+                    pgOk = false;
+                } else
+#endif
+                {
+                    // PostgreSQL 或其他类型，使用 PostgreSQL 驱动
+                    pgOk = DatabaseService::instance().connect(buildDbConnStr(*cfgLoader, 5));
+                }
             }
             // 慢查询阈值（默认 200ms WARN, 1000ms ERROR；可在 config.database.slow_query_warn_ms / err_ms 调整）
             {

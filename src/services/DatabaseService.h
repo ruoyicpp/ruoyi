@@ -46,15 +46,18 @@
 #pragma once
 
 // =============================================================
-// 三后端分发（编译期选择，控制器代码无需改动）：
+// 四后端分发（编译期选择，控制器代码无需改动）：
 //   - RUOYI_DB_MYSQL ON      → 走 MySQL/MariaDB 同步后端（DatabaseServiceMysql.h）
 //   - RUOYI_USE_PG_DRIVER ON → 走自研 drogon_pg_driver（连接池 + 熔断 + 独占事务）
+//   - RUOYI_DB_SOCI   ON     → 走 SOCI 抽象层（DatabaseServiceSoci.h，代号 DbBackend）
 //   - 都不开                  → 走官方 libpq 单连接 / libpq-lite pool（本文件下方实现）
 // =============================================================
 #ifdef RUOYI_DB_MYSQL
 #  include "DatabaseServiceMysql.h"
 #elif defined(RUOYI_USE_PG_DRIVER)
 #  include "DatabaseServicePg.h"
+#elif defined(RUOYI_DB_SOCI)
+#  include "DatabaseServiceSoci.h"
 #else
 
 #include <string>

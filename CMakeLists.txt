@@ -193,6 +193,51 @@ if(RUOYI_USE_PG_DRIVER)
     message(STATUS "drogon_pg_driver: ENABLED -> ${_drogon_pg_dir}")
 endif()
 
+# ── SOCI 数据库抽象层（可选，与 DatabaseService 原有后端并存）──────────
+# 编译开关：RUOYI_DB_SOCI（默认 OFF，需 -DRUOYI_DB_SOCI=ON 显式启用）。
+# 仅在默认 libpq 构建（非 RUOYI_DB_MYSQL / RUOYI_USE_PG_DRIVER）且非 Windows
+# 时启用。后端依赖 AUTO 探测：postgresql/mysql/sqlite3 有开发库才编译对应 backend。
+# 代号见 DatabaseServiceSoci.h 的 DbBackend（0=原有 libpq PG 路径）。
+option(RUOYI_DB_SOCI "启用 SOCI 后端（DatabaseServiceSoci.h）" OFF)
+set(SOCI_TARGETS "")
+set(RUOYI_SOCI_ENABLED OFF)
+if(RUOYI_DB_SOCI AND NOT RUOYI_DB_MYSQL AND NOT RUOYI_USE_PG_DRIVER AND NOT WIN32
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/soci-master/CMakeLists.txt")
+    set(SOCI_POSTGRESQL AUTO)
+    set(SOCI_MYSQL      AUTO)
+    set(SOCI_SQLITE3    AUTO)
+    set(SOCI_DB2        OFF)
+    set(SOCI_EMPTY      OFF)
+    set(SOCI_FIREBIRD   OFF)
+    set(SOCI_ODBC       OFF)
+    set(SOCI_ORACLE     OFF)
+    set(SOCI_SHARED     OFF CACHE BOOL "SOCI static library" FORCE)
+    set(SOCI_TESTS      OFF CACHE BOOL "" FORCE)
+    set(SOCI_INSTALL    OFF CACHE BOOL "" FORCE)
+    add_subdirectory(soci-master)
+    list(APPEND SOCI_TARGETS soci_core)
+    if(TARGET soci_postgresql)
+        list(APPEND SOCI_TARGETS soci_postgresql)
+        add_compile_definitions(RUOYI_SOCI_PG=1)
+    endif()
+    if(TARGET soci_mysql)
+        list(APPEND SOCI_TARGETS soci_mysql)
+        add_compile_definitions(RUOYI_SOCI_MYSQL=1)
+    endif()
+    if(TARGET soci_sqlite3)
+        list(APPEND SOCI_TARGETS soci_sqlite3)
+        add_compile_definitions(RUOYI_SOCI_SQLITE=1)
+    endif()
+    list(LENGTH SOCI_TARGETS _soci_n)
+    if(_soci_n GREATER 1)
+        set(RUOYI_SOCI_ENABLED ON)
+        add_compile_definitions(RUOYI_DB_SOCI=1)
+        message(STATUS "SOCI enabled -> ${SOCI_TARGETS}")
+    else()
+        message(STATUS "SOCI: no backend dependencies found, disabled")
+    endif()
+endif()
+
 # ── minio-cpp（可选，S3/MinIO 对象存储 SDK）────────────────
 # 优先用 vcpkg 安装版 find_package；找不到则回退到项目内源码编译
 option(RUOYI_USE_MINIO_CPP "集成 minio-cpp SDK（需要 vcpkg install minio-cpp 或 G:/back/recovered/minio-cpp）" ON)
@@ -518,6 +563,7 @@ else()
         /usr/include
         /usr/include/postgresql
         $<$<BOOL:${RUOYI_DB_MYSQL}>:${MYSQL_INCLUDE_DIR}>
+        $<$<BOOL:${RUOYI_SOCI_ENABLED}>:${CMAKE_CURRENT_SOURCE_DIR}/soci-master/include>
     )
     if(RUOYI_SQLITE3MC_ENABLED)
         target_compile_definitions(${PROJECT_NAME} PRIVATE HAVE_SQLCIPHER=1)
@@ -712,6 +758,7 @@ else()
         ${CURL_LIB}
         ${ZLIB_LIB}
         ${UUID_LIB}
+        ${SOCI_TARGETS}
         cares pthread dl
     )
     foreach(_brotli BROTLIENC_LIB BROTLIDEC_LIB BROTLICOMMON_LIB)
