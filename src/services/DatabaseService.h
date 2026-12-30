@@ -52,6 +52,9 @@
 //   - RUOYI_DB_SOCI   ON     → 走 SOCI 抽象层（DatabaseServiceSoci.h，代号 DbBackend）
 //   - 都不开                  → 走官方 libpq 单连接 / libpq-lite pool（本文件下方实现）
 // =============================================================
+
+#include "DbMetricsHook.h"
+
 #ifdef RUOYI_DB_MYSQL
 #  include "DatabaseServiceMysql.h"
 #elif defined(RUOYI_USE_PG_DRIVER)
@@ -74,26 +77,6 @@
 #include "common/SqliteCipher.h"
 #include "common/SqliteFileCipher.h"
 
-// 全局 DB 指标钩子（避免循环依赖：DatabaseService 不直接 include MetricsCollector）
-// main.cc 启动时绑定到 MetricsCollector::onDbQuery
-namespace DbMetricsHook {
-    using Fn = std::function<void(long ms, bool ok, bool isWrite)>;
-    inline Fn hook;
-    inline void notify(long ms, bool ok, bool isWrite) {
-        if (hook) {
-            try { hook(ms, ok, isWrite); } catch (...) {}
-        }
-    }
-    // 慢查询钩子（携带 SQL 文本）：main.cc 绑定到 SlowLogQueue::push
-    // 注意：在 DatabaseService::mutex_ 内执行，回调必须 O(1) 不写库
-    using SlowFn = std::function<void(const char* op, const std::string& sql, long ms)>;
-    inline SlowFn slowHook;
-    inline void notifySlow(const char* op, const std::string& sql, long ms) {
-        if (slowHook) {
-            try { slowHook(op, sql, ms); } catch (...) {}
-        }
-    }
-}
 #ifdef _WIN32
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN

@@ -43,6 +43,7 @@
 #  include <soci/sqlite3/soci-sqlite3.h>
 #endif
 #include "common/SqliteCipher.h"
+#include "DbMetricsHook.h"
 
 class DatabaseService {
 public:
@@ -236,7 +237,10 @@ public:
             if (isDml(sql)) pendingSyncIfRoom({sql, {}});
             ret = lite_ && execSociLocked(lite_, toSociSql(sql), {});
         }
-        logSlow("exec", sql, t0);
+        long ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        logSlow("exec", sql, ms);
+        DbMetricsHook::notify(ms, ret, true);
         return ret;
     }
 
@@ -260,7 +264,10 @@ public:
             pendingSyncIfRoom({sql, params});
             ret = lite_ && execSociLocked(lite_, toSociSql(sql), params);
         }
-        logSlow("execParams", sql, t0);
+        long ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        logSlow("execParams", sql, ms);
+        DbMetricsHook::notify(ms, ret, true);
         return ret;
     }
 
@@ -282,7 +289,10 @@ public:
             tryRecoverMainLocked();
             ret = lite_ ? querySociLocked(lite_, toSociSql(sql), {}) : QueryResult{};
         }
-        logSlow("query", sql, t0);
+        long ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        logSlow("query", sql, ms);
+        DbMetricsHook::notify(ms, ret.ok(), false);
         return ret;
     }
 
@@ -301,7 +311,10 @@ public:
             tryRecoverMainLocked();
             ret = lite_ ? querySociLocked(lite_, toSociSql(sql), params) : QueryResult{};
         }
-        logSlow("queryParams", sql, t0);
+        long ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        logSlow("queryParams", sql, ms);
+        DbMetricsHook::notify(ms, ret.ok(), false);
         return ret;
     }
 
@@ -520,10 +533,7 @@ private:
     // --------------------------------------------------------
     // 慢查询 / 待回写（与其他后端一致）
     // --------------------------------------------------------
-    void logSlow(const char* op, const std::string& sql,
-                 std::chrono::steady_clock::time_point t0) const {
-        long ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - t0).count();
+    void logSlow(const char* op, const std::string& sql, long ms) const {
         if (ms < warnMs_) return;
         std::string snippet = sql.size() > 200 ? sql.substr(0, 200) + "..." : sql;
         if (ms >= errMs_) {
@@ -531,6 +541,8 @@ private:
         } else {
             std::cout << "[SlowSQL][WARN][" << op << "] " << ms << "ms SQL: " << snippet << std::endl;
         }
+        // 异步落库钩子（回调须 O(1)，SlowLogQueue::push 仅入队）
+        DbMetricsHook::notifySlow(op, sql, ms);
     }
 
     static bool isDml(const std::string& sql) {
