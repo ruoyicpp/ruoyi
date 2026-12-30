@@ -1,0 +1,40 @@
+{
+  "_comment": "SOCI 后端构建（cmake -DRUOYI_DB_SOCI=ON）的 database 配置示例。将本文件 database 段合并进完整 config.json 使用。type 可选 postgresql / mysql / mariadb / sqlite。",
+
+  "database": {
+    "_type_comment": "主库类型：postgresql=PG, mysql/mariadb=MySQL/MariaDB, sqlite=仅 SQLite",
+    "type": "mysql",
+    "host": "127.0.0.1",
+    "port": 3306,
+    "dbname": "ruoyi",
+    "user": "root",
+    "passwd": "",
+    "sqlite_path": "",
+    "_sqlite_path_comment": "SQLite 双写/回退库路径；留空则 Linux 用 /tmp/ruoyi-cpp.db，Windows 用 %LOCALAPPDATA%\\ruoyi-cpp\\ruoyi-cpp.db",
+    "slow_query_warn_ms": 200,
+    "slow_query_err_ms": 1000
+  },
+
+  "_examples": {
+    "postgresql": {
+      "type": "postgresql",
+      "host": "127.0.0.1",
+      "port": 5432,
+      "dbname": "ruoyi",
+      "user": "postgres",
+      "passwd": ""
+    },
+    "mysql": {
+      "type": "mysql",
+      "host": "127.0.0.1",
+      "port": 3306,
+      "dbname": "ruoyi",
+      "user": "root",
+      "passwd": ""
+    },
+    "sqlite_only": {
+      "type": "sqlite",
+      "sqlite_path": "./ruoyi.db"
+    }
+  }
+}

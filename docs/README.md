@@ -31,6 +31,7 @@
 | [OBSERVABILITY.md](OBSERVABILITY.md) | 可观测性（Prometheus / 日志） |
 | [SECURITY_MODULES.md](SECURITY_MODULES.md) | 安全模块 |
 | [SQLITE_ENCRYPTION.md](SQLITE_ENCRYPTION.md) | SQLite 加密 |
+| [SOCI_BACKEND.md](SOCI_BACKEND.md) | SOCI 数据库后端（PG/MySQL/SQLite 可切换） |
 | [microservice-architecture.md](microservice-architecture.md) | 微服务架构演进设计 |
 | [oa-module.md](oa-module.md) | OA 模块说明 |
 | [product-module-layering.md](product-module-layering.md) | 产品模块分层与演进 |

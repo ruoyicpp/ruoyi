@@ -243,6 +243,80 @@ jobs:
           if-no-files-found: error
 
   # ─────────────────────────────────────────────────────────────────────────
+  # SOCI 后端构建（best-effort）：-DRUOYI_DB_SOCI=ON，
+  # ubuntu:24.04 容器 + libpq/mysql/sqlite3 开发库，
+  # AUTO 探测后三个 SOCI backend 全部编入。
+  # ─────────────────────────────────────────────────────────────────────────
+  build-soci:
+    name: Build / soci (ubuntu-24.04)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    container:
+      image: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config git make ca-certificates \
+            libssl-dev libjsoncpp-dev libpq-dev libsqlite3-dev \
+            default-libmysqlclient-dev \
+            libhiredis-dev zlib1g-dev uuid-dev libcurl4-openssl-dev \
+            libbrotli-dev libc-ares-dev nlohmann-json3-dev
+
+      - uses: actions/checkout@v4
+
+      - name: Fetch jwt-cpp headers (header-only)
+        run: |
+          git clone --depth 1 https://github.com/Thalhammer/jwt-cpp.git /tmp/jwt-cpp
+          mkdir -p /usr/local/include
+          cp -r /tmp/jwt-cpp/include/jwt-cpp /usr/local/include/
+
+      - name: Build & install Drogon ${{ env.DROGON_TAG }}
+        run: |
+          git clone --depth 1 --branch "${{ env.DROGON_TAG }}" \
+            --recursive https://github.com/drogonframework/drogon.git /tmp/drogon
+          sed -i 's/-Wall -Wextra -Werror/-Wall -Wextra/' \
+            /tmp/drogon/trantor/CMakeLists.txt /tmp/drogon/CMakeLists.txt
+          cmake -S /tmp/drogon -B /tmp/drogon/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_FLAGS="-Wno-error=deprecated-declarations" \
+            -DBUILD_EXAMPLES=OFF -DBUILD_CTL=OFF \
+            -DCMAKE_INSTALL_PREFIX=/usr/local
+          cmake --build /tmp/drogon/build --parallel "$(nproc)"
+          cmake --install /tmp/drogon/build
+          ldconfig || true
+
+      - name: Configure project (SOCI backend)
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DRUOYI_DB_SOCI=ON \
+            -DRUOYI_USE_MINIO_CPP=OFF \
+            -DRUOYI_USE_GRPC_CAPTCHA=OFF \
+            -DRUOYI_DEV_BYPASS_LICENSE=ON
+
+      - name: Build
+        run: cmake --build build --parallel "$(nproc)"
+
+      - name: Package SOCI artifacts
+        run: |
+          mkdir -p dist
+          cp build/ruoyi-cpp dist/
+          cp build/watchdog dist/ 2>/dev/null || true
+          cp config.json dist/config.example.json 2>/dev/null || true
+          cp config.soci.example.json dist/ 2>/dev/null || true
+          tar -czf ruoyi-cpp-soci-ubuntu-24.04.tar.gz -C dist .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ruoyi-cpp-soci-ubuntu-24.04
+          path: ruoyi-cpp-soci-ubuntu-24.04.tar.gz
+          if-no-files-found: error
+
+  # ─────────────────────────────────────────────────────────────────────────
   # Windows 构建（best-effort）
   # 项目 Windows 侧依赖 MSYS2 UCRT64 工具链 + 预编译 drogon。
   # CI 里用 msys2 shell 现场装 ucrt64 工具链并从源码编译 drogon。
@@ -420,7 +494,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────
   release:
     name: Publish release artifacts
-    needs: [build-linux, build-windows, build-watchdog-rs]
+    needs: [build-linux, build-windows, build-watchdog-rs, build-soci]
     if: >-
       github.event_name == 'push' &&
       github.ref == 'refs/heads/master' &&

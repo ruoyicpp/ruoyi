@@ -112,7 +112,7 @@ RuoYi-Cpp 是 [若依（RuoYi-Vue）](https://gitee.com/y_project/RuoYi-Vue) 管
 | 组件 | 技术 |
 |------|-----|
 | HTTP 框架 | [Drogon](https://github.com/drogonframework/drogon) (C++17, 异步非阻塞) |
-| 主数据库 | PostgreSQL (libpq 直连 + 连接池) |
+| 主数据库 | PostgreSQL (libpq 直连 + 连接池)；可选 `RUOYI_DB_SOCI=ON` 切换 SOCI 后端支持 MySQL/SQLite（见 [docs/SOCI_BACKEND.md](docs/SOCI_BACKEND.md)） |
 | 备用数据库 | SQLite（自动降级，PG 恢复后自动同步回写）|
 | 缓存层 | 进程内 MemCache / GPU VramCache / Redis（三级可选）|
 | 文件存储 | 本地磁盘（默认）/ MinIO / AWS S3（AWS SigV4 签名）|
